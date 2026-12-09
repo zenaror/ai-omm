@@ -121,8 +121,13 @@ class AdminTests(unittest.TestCase):
         async def run():
             server, _ = build_server(self.root)
             async def app(scope, receive, send):
-                result = await server.call_tool("admin_capabilities", {})
-                results.append(result)
+                from mcp.server.mcpserver.exceptions import ToolError
+                try:
+                    result = await server.call_tool("admin_capabilities", {})
+                except ToolError as exc:
+                    results.append(("denied", str(exc)))
+                else:
+                    results.append(("allowed", json.loads(result.content[0].text)))
             async def send(message):
                 pass
             middleware = BearerTokenMiddleware(app, "b"*32, "a"*32)
@@ -132,10 +137,10 @@ class AdminTests(unittest.TestCase):
         results = []
         with patch.dict(os.environ, {"OMM_MCP_ADMIN_TOKEN": "a"*32}):
             asyncio.run(run())
-        self.assertTrue(results[0].is_error)
-        self.assertIn("PERMISSION_DENIED", results[0].content[0].text)
-        self.assertFalse(results[1].is_error)
-        self.assertEqual(json.loads(results[1].content[0].text)["authorization"], "separate_admin_token")
+        self.assertEqual(results[0][0], "denied")
+        self.assertIn("PERMISSION_DENIED", results[0][1])
+        self.assertEqual(results[1][0], "allowed")
+        self.assertEqual(results[1][1]["authorization"], "separate_admin_token")
 
     def test_access(self):
         with patch.dict(os.environ, {"OMM_MCP_ADMIN_TOKEN": "a"*32}):
