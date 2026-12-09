@@ -132,24 +132,20 @@ class CanonicalStore:
                         raise ValueError(f"Invalid record at {self.records_path}:{number}: {exc}") from exc
 
     def read_state(self, workstream_id: str | None = None, scope: str | None = None) -> dict:
-        if workstream_id and self.handoffs_path.exists():
-            matching = []
-            for line in self.handoffs_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
+        if (workstream_id or (scope and scope != "default")) and self.handoffs_path.exists():
+            latest = None
+            with self.handoffs_path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
                     item = json.loads(line)
-                    if item.get("workstream_id") == workstream_id and (scope is None or item.get("scope", "default") == scope):
-                        matching.append(item)
-            if matching:
-                return matching[-1]
-        elif scope and scope != "default" and self.handoffs_path.exists():
-            matching = []
-            for line in self.handoffs_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    item = json.loads(line)
-                    if item.get("scope", "default") == scope:
-                        matching.append(item)
-            if matching:
-                return matching[-1]
+                    if workstream_id and item.get("workstream_id") != workstream_id:
+                        continue
+                    if scope is not None and item.get("scope", "default") != scope:
+                        continue
+                    latest = item
+            if latest is not None:
+                return latest
         if scope and scope not in {"default", "global"}:
             return {"schema_version": 1, "scope": scope, "status": "not_started", "summary": "",
                     "blockers": [], "open_questions": [], "next_actions": [],

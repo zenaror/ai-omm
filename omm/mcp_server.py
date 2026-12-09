@@ -22,7 +22,7 @@ from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
 from .errors import guard_tool
-from . import administration
+from . import administration, admin_content
 from .http_auth import request_role
 from functools import wraps
 
@@ -688,6 +688,40 @@ def build_server(root: Path):
     def admin_operation_status(request_id: str) -> dict:
         """Consulta a operação sem iniciá-la novamente."""
         return administration.operation_status(omm, request_id)
+
+    @measured_tool()
+    def admin_list_imports(cursor: str | None = None, limit: int = 25) -> dict:
+        """Lista importações históricas sem carregar os textos no contexto."""
+        return admin_content.list_imports(omm, cursor, limit)
+
+    @measured_tool()
+    def admin_read_import(import_id: str, offset: int = 0, limit: int = 10,
+                          expected_sha256: str | None = None) -> dict:
+        """Lê uma importação histórica em páginas protegidas por SHA."""
+        return admin_content.read_import(omm, import_id, offset, limit, expected_sha256)
+
+    @measured_tool()
+    def admin_list_handoffs(scope: str | None = None, cursor: int = 0, limit: int = 20,
+                            expected_snapshot: str | None = None) -> dict:
+        """Consulta histórico paginado sem abrir todos os resumos de uma vez."""
+        return admin_content.list_handoffs(omm, scope, cursor, limit, expected_snapshot)
+
+    @measured_tool()
+    def admin_list_source_versions(path: str, limit: int = 20) -> dict:
+        """Lista versões locais de uma fonte comum, sem mudar o Git."""
+        return admin_content.list_source_versions(omm, path, limit)
+
+    @measured_tool()
+    def admin_restore_source(path: str, revision: str, expected_current_sha256: str | None = None,
+                             expected_version_sha256: str | None = None, dry_run: bool = True) -> dict:
+        """Recupera uma versão antiga de uma fonte; simule e confirme ambos os hashes."""
+        return admin_content.restore_source(omm, path, revision, expected_current_sha256,
+                                            expected_version_sha256, dry_run)
+
+    @measured_tool()
+    def admin_copy_source(path: str, destination: str, expected_sha256: str, dry_run: bool = True) -> dict:
+        """Copia uma fonte comum sem sobrescrever destino nem retirar a origem."""
+        return admin_content.copy_source(omm, path, destination, expected_sha256, dry_run)
 
     return server, omm
 

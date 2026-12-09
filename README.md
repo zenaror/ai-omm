@@ -21,6 +21,8 @@ descrição pesquisável e original preservado. Os agentes abrem os pixels só q
 A conexão também permite [cuidar dos arquivos guardados](docs/GESTAO_DE_ARQUIVOS.md):
 medir espaço, examinar pacotes e executar uma limpeza conferida, com progresso e
 retomada. Essas operações não exigem copiar scripts para o terminal do servidor.
+Veja [Administração pelo MCP](docs/ADMINISTRACAO.md) para inventário, cadastro,
+manutenção da busca, backup e recuperação seletiva.
 
 ## Comece em poucos minutos
 

@@ -7,6 +7,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Administração pelo MCP: inventário de fontes e memórias, cadastro de projetos e
+  agentes, revisão de sugestões, histórico paginado, manutenção de índices, backup
+  e recuperação seletiva de Markdown. Credencial ADM separada é opcional.
+
 - Gestão de arquivos pela conexão MCP: inventário, inspeção de pacotes, leitura
   de membros e curadoria com plano conferido, progresso, pausa e retomada.
   Operações preservam recibos e reconhecem lotes já concluídos sem repetir a soma.

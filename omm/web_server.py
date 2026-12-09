@@ -424,6 +424,9 @@ def make_handler(omm: OMM):
                 self._send_json(403, {"error": "Pedido recusado: a página de origem não é a OMM."})
                 return
             if is_image:
+                if os.getenv("OMM_MCP_ADMIN_TOKEN") and self.headers.get("Authorization", "").lower().startswith("bearer "):
+                    self._send_json(403, {"error": "Use a conexão ADM ou a autenticação do painel."})
+                    return
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if self.headers.get("Transfer-Encoding") or not 1 <= size <= MAX_UPLOAD_BYTES:
