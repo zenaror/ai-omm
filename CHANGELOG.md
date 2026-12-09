@@ -7,6 +7,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Gestão de arquivos pela conexão MCP: inventário, inspeção de pacotes, leitura
+  de membros e curadoria com plano conferido, progresso, pausa e retomada.
+  Operações preservam recibos e reconhecem lotes já concluídos sem repetir a soma.
+
 - Projetos podem ter nomes antigos como atalhos: o painel mostra uma entrada,
   as consultas incluem os históricos e novas gravações usam o nome principal.
   Os históricos e as evidências originais são preservados; endereços antigos

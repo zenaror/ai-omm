@@ -190,14 +190,27 @@ Escreva o valor em `.env` ou nas variáveis da stack no Portainer. Se já usa `b
 
 O código da OMM e os dados ficam separados. `OMM_DATA_PATH` aponta para a pasta de dados, que contém memórias, skills e documentos. A busca é um índice reconstruível; ela não substitui esses arquivos.
 
-Para atualizar o código, entre na pasta da aplicação e execute:
+Se usa Portainer, abra a stack da OMM, mantenha a pasta persistente e as variáveis
+existentes e use a opção de baixar a imagem novamente e atualizar a stack
+(o nome pode aparecer como **Pull and redeploy**). A atualização precisa usar uma
+imagem que já contenha a mudança desejada. Depois, reconecte o assistente para
+ele descobrir as ferramentas novas.
+
+No terminal, a instalação padrão usa a imagem pronta:
 
 ```sh
-git pull --ff-only
-docker compose up --build -d
+docker compose pull
+docker compose up -d
 ```
 
+Para desenvolvimento com imagem construída do código local, use
+`docker compose -f compose.yaml -f compose.build.yaml up --build -d` depois de atualizar o checkout.
+O arquivo padrão `compose.yaml` baixa a imagem publicada; `git pull` sozinho não
+troca o programa que está rodando no servidor.
+
 Com os dados em uma pasta persistente, atualizar a aplicação não apaga a memória.
+Depois da instalação, a [gestão de arquivos](GESTAO_DE_ARQUIVOS.md) ocorre pela
+conexão MCP, sem repetir comandos de terminal para cada limpeza.
 
 ## Backup no Git (opcional)
 

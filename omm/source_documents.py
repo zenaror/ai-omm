@@ -11,6 +11,7 @@ import re
 import tempfile
 
 from .errors import OMMError
+from .locking import data_lock
 
 
 MAX_CHUNK_CHARS = 2800
@@ -155,6 +156,12 @@ def _managed_source_path(root: Path, source: str) -> Path:
 def read_source_markdown(root: Path, source: str, start_line: int,
                          end_line: int) -> dict[str, object]:
     """Read a bounded source excerpt and expose the full-file digest for guarded edits."""
+    with data_lock(Path(root)):
+        return _read_source_markdown(root, source, start_line, end_line)
+
+
+def _read_source_markdown(root: Path, source: str, start_line: int,
+                          end_line: int) -> dict[str, object]:
     if start_line < 1 or end_line < start_line or end_line - start_line >= 80:
         raise ValueError("Escolha um trecho de até 80 linhas.")
     target = _managed_source_path(root, source)
@@ -187,6 +194,11 @@ def read_source_markdown(root: Path, source: str, start_line: int,
 
 def read_source_batch(root: Path, requests: list[dict]) -> dict:
     """Exact UTF-8 windows for scripted recovery, bounded independently of line length."""
+    with data_lock(Path(root)):
+        return _read_source_batch(root, requests)
+
+
+def _read_source_batch(root: Path, requests: list[dict]) -> dict:
     if not isinstance(requests, list) or not 1 <= len(requests) <= 8:
         raise ValueError("Peça de 1 a 8 trechos por lote.")
     normalized = []

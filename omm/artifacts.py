@@ -12,6 +12,7 @@ import re
 from .errors import OMMError
 from .image_evidence import _atomic_create, safe_path, scope_name
 from .redaction import find_credentials
+from .locking import data_lock
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_CARD_BYTES = 16000
@@ -143,6 +144,11 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
 
 
 def read_artifact(root, path, expected_sha256, offset=0, max_bytes=65536):
+    with data_lock(Path(root)):
+        return _read_artifact(root, path, expected_sha256, offset, max_bytes)
+
+
+def _read_artifact(root, path, expected_sha256, offset=0, max_bytes=65536):
     if not isinstance(expected_sha256, str) or not _HASH.fullmatch(expected_sha256):
         raise ValueError("Informe o SHA-256 completo do recibo.")
     if (type(offset) is not int or offset < 0 or type(max_bytes) is not int

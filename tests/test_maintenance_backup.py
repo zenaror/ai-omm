@@ -1,0 +1,333 @@
+"""Only invented content, temporary repositories and local bare remotes."""
+from __future__ import annotations
+
+import base64
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from omm import artifacts, curation_engine as engine, maintenance as mt
+from omm import backup_worker
+from omm.backup_worker import BackupError, _validate_sources, backup_once
+from omm.maintenance_backup import validate_maintenance
+from omm.service import OMM
+from omm.sync import SyncError, sync_with_backup_report
+
+
+def git(root, *arguments):
+    return subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True, check=True).stdout.strip()
+
+
+class MaintenanceBackupTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.root = self.base / "data"
+        environment = patch.dict(os.environ, {"OMM_SEMANTIC_ENABLED": "false", "OMM_ARTIFACT_SCOPE_QUOTA_MIB": "0"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        OMM(self.root).init()
+        self.scope = "invented-project"
+        self.archive = io.BytesIO()
+        self.contents = {"src/invented.c": b"int invented = 7;\n", "build/invented.bin": b"old build\0"}
+        with tarfile.open(fileobj=self.archive, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for path, raw in self.contents.items():
+                member = tarfile.TarInfo(path)
+                member.size, member.mode = len(raw), 0o644
+                archive.addfile(member, io.BytesIO(raw))
+        raw = self.archive.getvalue()
+        self.artifact = artifacts.upload_artifact(self.root, self.scope, base64.b64encode(raw).decode(), engine.digest(raw),
+                                                  "Invented archive", "Disposable fixture", "test")
+        descriptor = (self.root / self.artifact["path"]).read_bytes()
+        files = [{"path": self.artifact["path"], "sha256": engine.digest(descriptor), "bytes": len(descriptor), "kind": "descriptor"},
+                 {"path": f"sources/{self.scope}/artifacts/{engine.digest(raw)}.blob", "sha256": engine.digest(raw), "bytes": len(raw), "kind": "payload"}]
+        closure = f"sources/{self.scope}/curation/invented.md"
+        body = b"# Invented technical conclusion\nPreserve the source, retire the build.\n"
+        (self.root / closure).parent.mkdir(parents=True)
+        (self.root / closure).write_bytes(body)
+        members = [{"path": path, "bytes": len(content), "sha256": engine.digest(content), "kind": "file", "mode": 0o644,
+                    "disposition": "keep" if path.startswith("src/") else "retire"} for path, content in self.contents.items()]
+        manifest = {"schema": "omm-large-retirement-v1", "scope": self.scope, "batch_id": "invented-case", "files": files,
+                    "closure": {"path": closure, "bytes": len(body), "sha256": engine.digest(body)},
+                    "archives": [{"sha256": engine.digest(raw), "bytes": len(raw), "format": "tar",
+                                  "parts": [{k: files[1][k] for k in ("path", "bytes", "sha256")}],
+                                  "members": members, "keep_members": [m for m in members if m["disposition"] == "keep"]}]}
+        self.plan, self.identity = mt.validate_plan({"schema": mt.SCHEMA, "scope": self.scope, "batches": [
+            {"name": "invented.py", "engine": "large-v1", "manifest": manifest,
+             "manifest_sha256": engine.digest(engine.json_bytes(manifest)), "script_sha256": engine.digest(b"invented identity")}]}, self.scope)
+
+    def job(self, root=None, ready=True):
+        root = root or self.root
+        job_id = mt._create(root, self.scope, "curation", self.plan, self.identity)
+        if ready:
+            self.run_job(root, job_id, "validate")
+            self.assertEqual(mt.get_job(root, self.scope, job_id)["status"], "ready")
+        return job_id
+
+    def run_job(self, root, job_id, mode):
+        folder = mt._folder(root, self.scope, job_id)
+        state = mt._state(folder)
+        state.update(mode=mode, status="queued", generation=state["generation"] + 1)
+        mt._save(folder, state)
+        mt._run(root, self.scope, job_id, mode, state["generation"])
+
+    def inspection(self, root=None):
+        root = root or self.root
+        request = {"scope": self.scope, "parts": [{"path": self.artifact["path"], "sha256": self.artifact["sha256"]}],
+                   "archive_sha256": self.artifact["sha256"], "archive_bytes": len(self.archive.getvalue()), "format": "tar"}
+        job_id = mt._create(root, self.scope, "inspect", request, mt._sha(mt._bytes(request)))
+        self.run_job(root, job_id, "inspect")
+        self.assertEqual(mt.get_job(root, self.scope, job_id)["status"], "completed")
+        return job_id
+
+    def initialize_git(self):
+        git(self.root, "init", "-b", "main")
+        git(self.root, "config", "user.name", "Invented Test")
+        git(self.root, "config", "user.email", "test@example.invalid")
+        self.commit(self.root, "invented base")
+        self.remote, self.other = self.base / "remote.git", self.base / "other"
+        subprocess.run(["git", "init", "--bare", str(self.remote)], check=True, capture_output=True)
+        git(self.root, "remote", "add", "origin", str(self.remote))
+        git(self.root, "push", "origin", "main")
+        subprocess.run(["git", "clone", "-b", "main", str(self.remote), str(self.other)], check=True, capture_output=True)
+        git(self.other, "config", "user.name", "Invented Other")
+        git(self.other, "config", "user.email", "other@example.invalid")
+
+    def commit(self, root, message):
+        paths = [name for name in ("memory", "skills", "sources") if (root / name).exists()]
+        git(root, "add", "-A", "--", *paths)
+        git(root, "commit", "-m", message)
+
+    def push_other(self):
+        self.commit(self.other, "invented incoming change")
+        git(self.other, "push", "origin", "main")
+
+    def assert_rejected_unchanged(self):
+        before = git(self.root, "rev-parse", "HEAD")
+        status = git(self.root, "status", "--porcelain")
+        with patch("omm.sync._send_backup") as send, self.assertRaises(SyncError):
+            sync_with_backup_report(self.root)
+        self.assertFalse(send.called)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.root, "status", "--porcelain"), status)
+        self.assertFalse((self.root / ".git/MERGE_HEAD").exists())
+
+    def test_ready_and_completed_curation_are_backed_up_with_real_receipts(self):
+        job_id = self.job()
+        _validate_sources(self.root)
+        self.initialize_git()
+        self.run_job(self.root, job_id, "apply")
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "completed")
+        _validate_sources(self.root)
+        outcome = backup_once(self.root, "origin", "main", True, "", "", "Invented", "test@example.invalid")
+        self.assertIn("enviado ao remoto", outcome)
+        git(self.other, "pull", "--ff-only", "origin", "main")
+        restored = validate_maintenance(self.other)
+        self.assertEqual(len(restored["receipts"]), 1)
+        self.assertEqual(mt.get_job(self.other, self.scope, job_id)["status"], "completed")
+
+    def test_inspection_and_bounded_member_result_are_backed_up_and_bound(self):
+        inspection = self.inspection()
+        with patch("omm.maintenance._launch"):
+            job = mt.read_archive_member(self.root, self.scope, inspection, 0, engine.digest(self.contents["src/invented.c"]), 1, 5)
+        self.run_job(self.root, job["job_id"], "read_member")
+        _validate_sources(self.root)
+        self.initialize_git()
+        self.assertEqual(len(validate_maintenance(self.other)["jobs"]), 2)
+        folder = mt._folder(self.root, self.scope, job["job_id"])
+        value = mt._json(folder / "result.json")
+        value["content_base64"] = base64.b64encode(b"wrong").decode()
+        mt._atomic(folder / "result.json", value)
+        with self.assertRaisesRegex(BackupError, "SHA"):
+            _validate_sources(self.root)
+
+    def test_unknown_file_link_bad_identity_and_active_job_are_not_exempt(self):
+        job_id = self.job()
+        folder = mt._folder(self.root, self.scope, job_id)
+        original = mt._state(folder)
+        for name in ("unknown.json", "hidden.md", "control/extra.md"):
+            with self.subTest(name=name):
+                path = folder / name
+                path.write_text("{}\n")
+                with self.assertRaises(BackupError):
+                    _validate_sources(self.root)
+                path.unlink()
+        link = folder / "result.json"
+        link.symlink_to(folder / "input.json")
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        link.unlink()
+        for patch_state in ({"input_sha256": "0" * 64}, {"status": "queued"},
+                            {"status": "failed", "transaction_pending": True}, {"operation": "run_python"}):
+            with self.subTest(patch_state=patch_state):
+                mt._atomic(folder / "state.json", {**original, **patch_state})
+                with self.assertRaises(BackupError):
+                    _validate_sources(self.root)
+        mt._atomic(folder / "state.json", {**original, "status": "failed", "data_changes_possible": True, "transaction_pending": False})
+        _validate_sources(self.root)
+
+    def test_partial_inspection_and_altered_receipt_block_backup(self):
+        inspection = self.inspection()
+        folder = mt._folder(self.root, self.scope, inspection) / "inspection"
+        (folder / "members.pending").write_bytes(b"partial")
+        with self.assertRaisesRegex(BackupError, "pendentes"):
+            _validate_sources(self.root)
+        (folder / "members.pending").unlink()
+        raw = (folder / "members.jsonl").read_bytes()
+        (folder / "members.jsonl").write_bytes(raw.replace(b"src/invented.c", b"src/changed.c"))
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        (folder / "members.jsonl").write_bytes(raw)
+        job_id = self.job()
+        self.run_job(self.root, job_id, "apply")
+        closure = self.root / self.plan["batches"][0]["manifest"]["closure"]["path"]
+        closure.write_bytes(closure.read_bytes() + b"changed\n")
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+
+    def test_incoming_active_job_is_rejected_before_fast_forward(self):
+        self.initialize_git()
+        job_id = self.job(self.other, ready=False)
+        folder = mt._folder(self.other, self.scope, job_id)
+        state = mt._state(folder)
+        state.update(status="applying", data_changes_possible=True, transaction_pending=True)
+        mt._save(folder, state)
+        self.push_other()
+        self.assert_rejected_unchanged()
+        self.assertFalse(mt._folder(self.root, self.scope, job_id).exists())
+
+    def test_incoming_ready_and_completed_jobs_pass_fast_forward(self):
+        self.initialize_git()
+        job_id = self.job(self.other)
+        self.push_other()
+        self.assertTrue(sync_with_backup_report(self.root)["ok"])
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "ready")
+        self.run_job(self.other, job_id, "apply")
+        self.push_other()
+        self.assertTrue(sync_with_backup_report(self.root)["ok"])
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "completed")
+
+    def test_fast_forward_cannot_regress_a_saved_job(self):
+        job_id = self.job()
+        self.initialize_git()
+        folder = mt._folder(self.other, self.scope, job_id)
+        state = mt._state(folder)
+        state.update(status="created", validation=None, revision=state["revision"] + 1)
+        mt._atomic(folder / "state.json", state)
+        self.push_other()
+        self.assert_rejected_unchanged()
+
+    def test_fast_forward_cannot_delete_a_saved_job(self):
+        job_id = self.job()
+        self.initialize_git()
+        prefix = mt._folder(self.other, self.scope, job_id).relative_to(self.other).as_posix()
+        git(self.other, "rm", "-r", "--", prefix)
+        git(self.other, "commit", "-m", "invented deleted job")
+        git(self.other, "push", "origin", "main")
+        self.assert_rejected_unchanged()
+
+    def test_completed_job_cannot_be_reopened_by_a_newer_remote_revision(self):
+        job_id = self.job()
+        self.run_job(self.root, job_id, "apply")
+        self.initialize_git()
+        folder = mt._folder(self.other, self.scope, job_id)
+        state = mt._state(folder)
+        state.update(status="ready", revision=state["revision"] + 100)
+        mt._atomic(folder / "state.json", state)
+        self.push_other()
+        self.assert_rejected_unchanged()
+
+    def test_missing_descriptor_and_blob_of_preserved_core_block_local_and_incoming_backup(self):
+        job_id = self.job()
+        self.run_job(self.root, job_id, "apply")
+        self.initialize_git()
+        batch = self.plan["batches"][0]
+        manifest = engine.normalize_manifest(batch["manifest"])
+        _, _, receipt = engine.parse_completed_receipt((self.root / manifest["closure"]["path"]).read_bytes(), manifest, batch["manifest_sha256"])
+        for part in receipt["core_parts"]:
+            (self.other / part["path"]).unlink()
+            (self.other / part["blob_path"]).unlink()
+        with self.assertRaises(BackupError):
+            _validate_sources(self.other)
+        self.push_other()
+        self.assert_rejected_unchanged()
+        _validate_sources(self.root)
+
+    def test_incoming_snapshot_cannot_resurrect_files_of_a_finalized_batch(self):
+        originals = {item["path"]: (self.root / item["path"]).read_bytes()
+                     for item in self.plan["batches"][0]["manifest"]["files"]}
+        job_id = self.job()
+        self.run_job(self.root, job_id, "apply")
+        self.initialize_git()
+        for relative, raw in originals.items():
+            (self.other / relative).write_bytes(raw)
+        self.push_other()
+        self.assert_rejected_unchanged()
+        self.assertTrue(all(not (self.root / path).exists() for path in originals))
+
+    def test_concurrent_job_updates_are_not_resolved_by_git_or_timestamp(self):
+        job_id = self.job()
+        self.initialize_git()
+        for root, paused in ((self.root, True), (self.other, False)):
+            folder = mt._folder(root, self.scope, job_id)
+            state = mt._state(folder)
+            state.update(pause_requested=paused, progress={"event": root.name})
+            mt._save(folder, state)
+            self.commit(root, "independent job state")
+        git(self.other, "push", "origin", "main")
+        self.assert_rejected_unchanged()
+
+    def test_disjoint_jobs_merge_without_losing_their_identity(self):
+        self.initialize_git()
+        job_id = self.job()
+        self.commit(self.root, "local curation plan")
+        inspection = self.inspection(self.other)
+        self.push_other()
+        self.assertTrue(sync_with_backup_report(self.root)["ok"])
+        snapshot = validate_maintenance(self.root)
+        self.assertEqual({Path(p).name for p in snapshot["jobs"]}, {job_id, inspection})
+
+    def test_copy_retire_stage_is_rejected_even_when_it_only_contains_markdown(self):
+        self.initialize_git()
+        stage = self.other / f"sources/{self.scope}/artifacts/.omm-copy-retire-invented"
+        stage.mkdir()
+        (stage / "held.md").write_text("invented transaction\n")
+        with self.assertRaises(BackupError):
+            _validate_sources(self.other)
+        self.push_other()
+        self.assert_rejected_unchanged()
+
+    def test_pending_captured_by_git_add_is_not_committed_after_it_disappears(self):
+        job_id = self.job()
+        self.initialize_git()
+        folder = mt._folder(self.root, self.scope, job_id)
+        note = self.root / f"sources/{self.scope}/fresh.md"
+        note.write_text("Synthetic change that requests a backup.\n")
+        before = git(self.root, "rev-parse", "HEAD")
+        original_git = backup_worker._git
+
+        def with_captured_temporary(root, *args, **kwargs):
+            result = original_git(root, *args, **kwargs)
+            if args and args[0] == "add":
+                pending = folder / ".state.json.pending"
+                pending.write_bytes((folder / "state.json").read_bytes())
+                original_git(root, "add", "--", pending.relative_to(root).as_posix())
+                pending.unlink()  # The working tree is already clean of the temporary.
+            return result
+
+        with patch("omm.backup_worker._git", side_effect=with_captured_temporary), self.assertRaises(BackupError):
+            backup_once(self.root, "origin", "main", False, "", "", "Invented", "test@example.invalid")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.root, "diff", "--cached", "--name-only"), "")
+        self.assertTrue(note.exists())
+        self.assertFalse((folder / ".state.json.pending").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

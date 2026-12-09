@@ -63,12 +63,19 @@ def _validate_sources(root: Path) -> None:
     sources = root / "sources"
     if not sources.exists():
         return
+    from .maintenance_backup import validate_maintenance
+    try:
+        maintenance_files = validate_maintenance(root)["files"]
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise BackupError(f"registros de manutenção inválidos ou ainda incompletos: {exc}") from exc
     blobs, referenced = set(), set()
     for path in sources.rglob("*"):
         if path.is_symlink():
             raise BackupError(f"documentos-fonte não podem apontar para fora da pasta de dados: {path.relative_to(root)}")
         if not path.is_file():
             continue
+        if path.relative_to(root).as_posix() in maintenance_files:
+            continue  # This exact file was validated as part of its complete job.
         suffix = path.suffix.lower()
         try:
             if suffix == ".md":
@@ -107,10 +114,26 @@ def _remote_uses_https(url: str) -> bool:
     return urlsplit(url).scheme in {"http", "https"}
 
 
+def _validate_staged_maintenance(root: Path) -> None:
+    from .maintenance_backup import validate_staged_snapshot
+    try:
+        validate_staged_snapshot(root)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        # Entry points reject a pre-existing index. These are only the paths
+        # staged by this attempt; their working files and prior commits remain.
+        if _git(root, "rev-parse", "--verify", "HEAD", check=False):
+            _git(root, "reset", "--quiet")
+        else:
+            _git(root, "read-tree", "--empty")
+        raise BackupError(f"o conjunto preparado mudou ou contém uma manutenção incompleta: {exc}") from exc
+
+
 def _backup_once_locked(root: Path, remote: str, branch: str, push_enabled: bool, username: str, token: str,
                 author_name: str, author_email: str, repository_url: str = "") -> tuple[str, str, str]:
     """Commit canonical files when changed, then push the configured branch."""
     root = root.resolve()
+    from .maintenance import guard_sync
+    guard_sync(root)
     if _git(root, "rev-parse", "--is-inside-work-tree") != "true":
         raise BackupError("a pasta configurada não é um repositório Git")
     current_branch = _git(root, "branch", "--show-current")
@@ -144,6 +167,7 @@ def _backup_once_locked(root: Path, remote: str, branch: str, push_enabled: bool
         raise BackupError("o conjunto preparado contém arquivos fora de memory/, skills/ e sources/")
 
     if staged:
+        _validate_staged_maintenance(root)
         _git(root, "-c", f"user.name={author_name}", "-c", f"user.email={author_email}",
              "commit", "-m", "chore(omm): backup project data")
         outcome = "backup salvo em commit local"

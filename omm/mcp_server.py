@@ -38,6 +38,10 @@ FULL_USAGE_GUIDE = (
     "Para guardar documentos completos em sources/, use import_source. Informe o escopo, o caminho original relativo e o texto Markdown. "
     "Para recuperação programática de fontes, use read_source_batch com janelas de caracteres e SHA esperado; devolva ao modelo apenas recibos, salvo conteúdo necessário ao raciocínio. "
     "Para novos arquivos opacos de recuperação, use upload_artifact/read_artifact; a descrição é pesquisável e os bytes ficam fora do índice. Não migre nem apague acervo anterior automaticamente. "
+    "Para gerir artefatos, use storage_report/list_artifacts. inspect_artifact_archive examina TAR/TAR.GZ/TAR.XZ completos e read_archive_member abre membros verificados em janelas. "
+    "Prepare curadoria autorizada com prepare_artifact_curation: partes de um plano JSON, nunca código enviado. Confira o Markdown técnico, a preservação e o plan_sha256 antes de apply_artifact_curation. "
+    "Operações longas devolvem job_id: acompanhe com get_maintenance_job ou list_maintenance_jobs. Retome com resume_maintenance_job e input_sha256; pause com pause_maintenance_job e control_sha256, válido para a geração atual. A pausa vale antes do próximo lote e não desfaz lotes concluídos. "
+    "Mantenha registros de manutenção, recibos e áreas temporárias. Estados com índice pendente exigem retomada. Saldo lógico não mede espaço físico livre nem conta novamente lotes já concluídos na validação. "
     "A ferramenta não sobrescreve fontes existentes e bloqueia credenciais detectadas; depois da importação, a busca lexical as encontra automaticamente. "
     "Para corrigir uma fonte, leia o trecho com read_source e use patch_source para pequenas trocas literais, com o sha256 integral atual. Use replace_source para conteúdo inteiro ou delete_source para remover; versões antigas podem permanecer no Git. "
     "Para redigir trechos pequenos sem reenviar o texto sensível, use redact_source_spans com o sha256 da fonte e posições de linha/coluna com tamanho esperado. "
@@ -78,7 +82,7 @@ def build_server(root: Path):
             "Antes de handoff, leia, mescle e use expected_sha256. "
             "Sugira memórias com propose_memory; remember só sob pedido de gravação direta. "
             "Em conflito, releia e mescle; não sobrescreva à força. "
-            "A OMM fornece conhecimento; o cliente executa agentes e ferramentas locais."
+            "A OMM guarda conhecimento e executa manutenção nativa dos dados; o cliente executa os agentes. Não há executor de comandos arbitrários."
         ),
     )
 
@@ -249,6 +253,59 @@ def build_server(root: Path):
     def read_artifact(path: str, expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
         """Recupera bytes por páginas base64, verificando o original; não é validação de funcionamento do projeto."""
         return artifacts.read_artifact(omm.root, path, expected_sha256, offset, max_bytes)
+
+    @measured_tool()
+    def storage_report(scope: str | None = None) -> dict:
+        """Mede os dados atuais por área/projeto; distingue tamanho lógico de blocos alocados, sem prometer espaço liberado."""
+        return omm.storage_report(scope)
+
+    @measured_tool()
+    def list_artifacts(scope: str, cursor: str | None = None, limit: int = 50) -> dict:
+        """Lista descritores e tamanhos de recuperação por projeto, com paginação; listar não verifica os bytes do original."""
+        return omm.list_artifacts(scope, cursor, limit)
+
+    @measured_tool()
+    def inspect_artifact_archive(scope: str, parts: list[dict], archive_sha256: str,
+                                 archive_bytes: int, format: str = "tar.gz") -> dict:
+        """Inicia inspeção completa de TAR/TAR.GZ/TAR.XZ no servidor. Parts: path e sha256. Acompanhe pelo job_id; não executa conteúdo."""
+        return omm.inspect_artifact_archive(scope, parts, archive_sha256, archive_bytes, format)
+
+    @measured_tool()
+    def read_archive_member(scope: str, inspection_id: str, member_index: int,
+                            expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
+        """Inicia leitura de até 262144 bytes de um membro já inspecionado. Consulte o job_id com include_result=true ao concluir."""
+        return omm.read_archive_member(scope, inspection_id, member_index, expected_sha256, offset, max_bytes)
+
+    @measured_tool()
+    def prepare_artifact_curation(scope: str, plan_parts: list[dict], encoding: str = "json.gz") -> dict:
+        """Confere plano JSON de curadoria enviado como artefatos. Não retira originais; devolve operação persistente para acompanhamento."""
+        return omm.prepare_artifact_curation(scope, plan_parts, encoding)
+
+    @measured_tool()
+    def apply_artifact_curation(scope: str, job_id: str, expected_plan_sha256: str) -> dict:
+        """Aplica plano conferido e autorizado, com hash exato. A execução ocorre no servidor e preserva recibos para retomada."""
+        return omm.apply_artifact_curation(scope, job_id, expected_plan_sha256)
+
+    @measured_tool()
+    def get_maintenance_job(scope: str, job_id: str, members_offset: int = 0,
+                            members_limit: int = 0, include_result: bool = False) -> dict:
+        """Lê progresso sem esperar a operação longa; pagina membros da inspeção ou entrega a leitura pedida com include_result=true."""
+        return omm.get_maintenance_job(scope, job_id, members_offset, members_limit, include_result)
+
+    @measured_tool()
+    def list_maintenance_jobs(scope: str, cursor: str | None = None, limit: int = 20) -> dict:
+        """Lista operações persistentes de manutenção do projeto, inclusive as interrompidas depois de reiniciar o serviço."""
+        return omm.list_maintenance_jobs(scope, cursor, limit)
+
+    @measured_tool()
+    def resume_maintenance_job(scope: str, job_id: str, expected_input_sha256: str) -> dict:
+        """Retoma a mesma entrada por identidade, conferindo diários e recibos. Não inicia outro trabalho nem apaga estado anterior."""
+        return omm.resume_maintenance_job(scope, job_id, expected_input_sha256)
+
+    @measured_tool()
+    def pause_maintenance_job(scope: str, job_id: str, expected_control_sha256: str) -> dict:
+        """Pede pausa antes do próximo lote. O lote em andamento termina sua transação; retiradas concluídas não são desfeitas."""
+        return omm.pause_maintenance_job(scope, job_id, expected_control_sha256)
 
     @measured_tool()
     def import_source(scope: str, relative_path: str, content: str) -> dict:
