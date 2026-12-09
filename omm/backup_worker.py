@@ -275,14 +275,7 @@ def main() -> None:
         print("Backup automático desativado (OMM_GIT_BACKUP_ENABLED=false).", flush=True)
         return
 
-    schedule = os.getenv("OMM_GIT_BACKUP_SCHEDULE", "0 3 * * *")
-    timezone_name = os.getenv("OMM_GIT_BACKUP_TIMEZONE", "America/Sao_Paulo")
-    try:
-        timezone = ZoneInfo(timezone_name)
-        if not croniter.is_valid(schedule):
-            raise ValueError("agenda cron inválida")
-    except (KeyError, ValueError) as exc:
-        raise SystemExit(f"Configuração do backup inválida: {exc}") from exc
+    from .runtime_settings import backup_policy
     root = Path(args.root)
     remote = os.getenv("OMM_GIT_BACKUP_REMOTE", "origin")
     repository_url = os.getenv("OMM_GIT_BACKUP_REPOSITORY_URL", "").strip()
@@ -292,14 +285,35 @@ def main() -> None:
     token = os.getenv("OMM_GIT_BACKUP_TOKEN", "")
     author_name = os.getenv("OMM_GIT_BACKUP_AUTHOR_NAME", "OMM Backup")
     author_email = os.getenv("OMM_GIT_BACKUP_AUTHOR_EMAIL", "omm@localhost")
-    print(f"Backup OMM ativo: agenda '{schedule}' ({timezone_name}), remoto '{remote}'.", flush=True)
-
+    print("Backup OMM ativo; agenda consultada nos dados administrativos.", flush=True)
+    previous_policy = None
+    next_run = None
     while True:
+        try:
+            policy = backup_policy(root)
+            schedule, timezone_name, paused = policy
+            timezone = ZoneInfo(timezone_name)
+            if not croniter.is_valid(schedule):
+                raise ValueError("agenda inválida")
+        except (OSError, ValueError, KeyError):
+            print("Configuração de backup inválida; revise pela administração.", flush=True)
+            previous_policy = None
+            time.sleep(30)
+            continue
+        if paused:
+            previous_policy = None
+            time.sleep(30)
+            continue
         now = datetime.now(timezone)
-        next_run = croniter(schedule, now).get_next(datetime)
-        delay = max(1.0, (next_run - now).total_seconds())
-        print(f"Próximo backup: {next_run.isoformat()}", flush=True)
-        time.sleep(delay)
+        if policy != previous_policy or next_run is None:
+            next_run = croniter(schedule, now).get_next(datetime)
+            previous_policy = policy
+            print(f"Próximo backup: {next_run.isoformat()}", flush=True)
+        delay = next_run.timestamp() - now.timestamp()
+        if delay > 0:
+            time.sleep(min(30.0, delay))
+            continue
+        next_run = None
         try:
             result = backup_once(root, remote, branch, push_enabled, username, token, author_name, author_email,
                                  repository_url)

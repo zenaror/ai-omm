@@ -272,3 +272,27 @@ def start_operation(omm, operation, request_id, confirmed, scopes):
         _threads[str(path)] = thread
         thread.start()
     return initial
+
+
+def read_settings(omm):
+    from . import runtime_settings as settings
+    with omm.operation_lock():
+        overrides, raw = settings.read_overrides(omm.root)
+        return {"overrides": overrides, "sha256": _sha(raw) if raw is not None else None,
+                "effective": settings.effective(omm.root)}
+
+
+def write_settings(omm, overrides, expected_sha256, dry_run):
+    from . import runtime_settings as settings
+    with omm.operation_lock():
+        current = read_settings(omm)
+        if current["sha256"] != expected_sha256:
+            raise ValueError("A configuração mudou; releia antes de gravar.")
+        settings.validate(overrides)
+        raw = _json(overrides)
+        if len(raw) > 16384:
+            raise ValueError("Configuração grande demais.")
+        if not dry_run:
+            _atomic(settings.settings_path(omm.root), raw)
+        return {"dry_run": dry_run, "sha256": _sha(raw), "overrides": overrides,
+                "previous_sha256": expected_sha256}

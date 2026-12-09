@@ -46,11 +46,26 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   o recibo e todo o núcleo do sucessor estão verificados.
 - [Gestão de arquivos](GESTAO_DE_ARQUIVOS.md): curadoria, inspeção, pausa e retomada.
 
+## Configurações sem terminal
+
+Use `admin_read_settings` para conferir a configuração e o SHA.
+`admin_write_settings` recebe o objeto completo de substituições, o SHA atual
+e `dry_run` (verdadeiro por padrão). Campos aceitos: `artifact_quota_mib`,
+`image_quota_mib` (zero desliga a cota), `backup_schedule` (cinco campos cron),
+`backup_timezone` (nome do fuso, como America/Sao_Paulo), `backup_paused`
+(verdadeiro ou falso). Omitir um campo volta à configuração de implantação.
+A cota nova vale para envios posteriores; não apaga arquivos existentes.
+O worker de backup já habilitado lê a agenda e a pausa a cada 30 segundos,
+sem interromper backup em execução. Habilitar o container, credenciais, URL,
+permissão de envio remoto e configuração da busca semântica continuam na
+implantação. As substituições são dados canônicos e entram no backup.
+Nunca envie credenciais por essas ferramentas.
+
 ## Limites
 
 A administração ainda não é integral. Faltam fluxos seguros de restauração
 completa de um backup em instância ativa, revisão de importações legadas,
 movimentação com reescrita de todas as referências, configuração dinâmica de
-serviços, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
+serviços fora das cotas e agenda, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
 Instalação, atualização dos containers, recuperação de serviço indisponível
 e credenciais de implantação continuam no painel de infraestrutura.

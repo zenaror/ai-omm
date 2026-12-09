@@ -754,6 +754,17 @@ def build_server(root: Path):
                                                 successor_plan_parts, successor_batch,
                                                 expected_stage_sha256, dry_run)
 
+    @measured_tool()
+    def admin_read_settings() -> dict:
+        """Lê configuração não secreta de cotas e agenda de backup."""
+        return administration.read_settings(omm)
+
+    @measured_tool()
+    def admin_write_settings(overrides: dict, expected_sha256: str | None = None,
+                             dry_run: bool = True) -> dict:
+        """Altera cotas e agenda/pause do backup por SHA; simulação por padrão."""
+        return administration.write_settings(omm, overrides, expected_sha256, dry_run)
+
     return server, omm
 
 

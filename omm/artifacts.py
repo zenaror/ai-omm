@@ -114,7 +114,8 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
             if stream.read(MAX_BYTES + 1) != raw:
                 raise ValueError("O arquivo existente não confere; nada foi sobrescrito.")
     try:
-        quota = int(os.getenv("OMM_ARTIFACT_SCOPE_QUOTA_MIB", "0"))
+        from .runtime_settings import quota as configured_quota
+        quota = configured_quota(root, "artifact_quota_mib", "OMM_ARTIFACT_SCOPE_QUOTA_MIB")
         if quota < 0:
             raise ValueError
     except ValueError as exc:
