@@ -32,6 +32,12 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   há garantia de que o texto capture consumidores externos ao acervo.
 - `admin_copy_source`: copia Markdown, mantendo o original e sem sobrescrever.
   Revise referências relativas antes de retirar a origem.
+- `admin_source_references` procura caminhos, nomes e hashes em textos.
+  `admin_move_source` confere o destino e só retira a origem sem referências
+  textuais detectadas, depois da revisão explícita dos links relativos. Pode
+  retomar uma cópia exata já criada. Se houver consumidores, copie, ajuste-os
+  com SHA e reavalie; referências históricas podem justificar manter a origem.
+  Não há promessa de descobrir referências externas ou binárias.
 - `admin_list_source_versions`, `admin_restore_source`: recuperação seletiva
   de Markdown comum do histórico Git local. Simule, confira os dois hashes e
   aplique. Não substitui recibos de curadoria, não reescreve commits.
@@ -79,7 +85,7 @@ Nunca envie credenciais por essas ferramentas.
 
 A administração ainda não é integral. Faltam fluxos seguros de restauração
 completa de um backup em instância ativa, conciliação de importações legadas parcialmente aplicadas,
-movimentação com reescrita de todas as referências, configuração dinâmica de
+reescrita automática de todas as referências na movimentação, configuração dinâmica de
 serviços fora das cotas e agenda, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
 Instalação, atualização dos containers, recuperação de serviço indisponível
 e credenciais de implantação continuam no painel de infraestrutura.

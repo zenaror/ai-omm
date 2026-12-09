@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 
-from .administration import _safe
+from .administration import _safe, _atomic, _json
 from .backup_state import backup_lock_root
 from .backup_worker import CANONICAL_PATHS, _validate_memory, _validate_sources
 from .locking import data_lock
@@ -115,6 +115,8 @@ def verify_revision(omm, revision, request_id):
             raise ValueError("Espaço insuficiente para ensaiar a recuperação isolada.")
         stage.mkdir(exist_ok=False)
         try:
+            _atomic(stage / ".omm-backup-check.json",
+                    _json({"request_id": request_id, "revision": revision}))
             _materialize(omm.root, stage, entries)
             _validate_memory(stage)
             _validate_sources(stage)
@@ -147,5 +149,12 @@ def discard_stage(omm, request_id):
         if not stage.is_dir():
             raise ValueError("A área de conferência é irregular.")
         # Path is derived from the stored request, never accepted from the caller.
+        marker = stage / ".omm-backup-check.json"
+        expected = _json({"request_id": request_id, "revision": state["input"]["revision"]})
+        if not marker.exists() and not any(stage.iterdir()):
+            stage.rmdir()
+            return {"removed": True}
+        if marker.is_symlink() or not marker.is_file() or marker.read_bytes() != expected:
+            raise ValueError("A identidade da área descartável não confere; nada foi removido.")
         shutil.rmtree(stage)
         return {"removed": True}

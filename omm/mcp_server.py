@@ -777,6 +777,18 @@ def build_server(root: Path):
         from .backup_verify import discard_stage
         return discard_stage(omm, request_id)
 
+    @measured_tool()
+    def admin_source_references(path: str, expected_sha256: str) -> dict:
+        """Procura referências textuais conservadoras a uma fonte comum."""
+        return admin_content.source_references(omm, path, expected_sha256)
+
+    @measured_tool()
+    def admin_move_source(path: str, destination: str, expected_sha256: str,
+                          reviewed_relative_links: bool = False, dry_run: bool = True) -> dict:
+        """Move Markdown por cópia conferida e retirada sem referências conhecidas."""
+        return admin_content.move_source(omm, path, destination, expected_sha256,
+                                         reviewed_relative_links, dry_run)
+
     return server, omm
 
 

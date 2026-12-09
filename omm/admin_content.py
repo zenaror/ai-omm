@@ -376,3 +376,94 @@ def registry_retire(omm, kind, name, expected_sha256, dry_run):
         else:
             result["deleted"] = False
         return result
+
+
+
+def _source_references(omm, path, sha, ignore=()):
+    """Conservative literal references, including historical and escaped paths."""
+    import html
+    import os
+    from urllib.parse import unquote_to_bytes
+    name = PurePosixPath(path).name
+    tokens = {v.lower().encode("utf-8") for v in (path, name, sha, sha[:8])}
+    for value in (path, name):
+        tokens.add(json.dumps(value, ensure_ascii=True)[1:-1].lower().encode())
+    ignored = {path, *ignore}
+    count, examples = 0, []
+    for base in ("memory", "skills", "sources"):
+        directory = _safe(omm.root, base)
+        for parent, dirs, files in os.walk(directory, followlinks=False):
+            folder = Path(parent)
+            if any((folder / d).is_symlink() for d in dirs):
+                raise ValueError("Diretório simbólico no acervo; confira a integridade.")
+            for file in files:
+                target = folder / file
+                if target.suffix.lower() not in {".md", ".json", ".jsonl", ".txt", ".yaml", ".yml"}:
+                    continue
+                relative = target.relative_to(omm.root).as_posix()
+                if relative in ignored:
+                    continue
+                if target.is_symlink() or not target.is_file():
+                    raise ValueError("Arquivo irregular no acervo; confira a integridade.")
+                with target.open("rb") as stream:
+                    for line in stream:
+                        lower = line.lower()
+                        if any(t in lower for t in tokens):
+                            matched = True
+                        else:
+                            decoded = unquote_to_bytes(line) if b"%" in line else line
+                            if b"&" in decoded:
+                                decoded = html.unescape(decoded.decode("utf-8", errors="replace")).encode()
+                            if b"\\" in decoded:
+                                decoded = re.sub(rb"\\([^a-zA-Z0-9\s])", rb"\1", decoded)
+                            matched = decoded != line and any(t in decoded.lower() for t in tokens)
+                        if matched:
+                            count += 1
+                            if len(examples) < 50:
+                                examples.append(relative)
+                            break
+    return {"reference_count": count, "references": examples,
+            "truncated": count > len(examples),
+            "limits": "Referências textuais literais; não garante consumidores externos, indiretos ou binários."}
+
+
+def source_references(omm, path, expected_sha256):
+    with omm.operation_lock():
+        source = _plain_source(omm, path)
+        if not source.is_file() or source.stat().st_size > MAX_SOURCE:
+            raise ValueError("Fonte ausente ou grande demais.")
+        if _sha(source.read_bytes()) != expected_sha256:
+            raise ValueError("Fonte mudou desde a leitura.")
+        return {"path": path, "sha256": expected_sha256} | _source_references(omm, path, expected_sha256)
+
+
+def move_source(omm, path, destination, expected_sha256, reviewed_relative_links, dry_run):
+    """Copy before removal; a crash can leave two exact copies, never only a stub."""
+    with omm.operation_lock():
+        source = _plain_source(omm, path)
+        target = _plain_source(omm, destination)
+        if source == target or not source.is_file() or source.stat().st_size > MAX_SOURCE:
+            raise ValueError("Origem e destino precisam ser fontes distintas; confira a origem.")
+        raw = source.read_bytes()
+        if _sha(raw) != expected_sha256 or find_credentials(raw.decode("utf-8")):
+            raise ValueError("Fonte mudou ou contém possível credencial.")
+        _restore_guard(omm, path, source)
+        _restore_guard(omm, destination, target)
+        maintenance_backup.validate_maintenance(omm.root, check_receipts=False)
+        if target.exists() and (not target.is_file() or target.stat().st_size != len(raw)
+                                or _sha(target.read_bytes()) != expected_sha256):
+            raise ValueError("Destino ocupado por conteúdo diferente.")
+        already_copied = target.exists()
+        refs = _source_references(omm, path, expected_sha256, [destination] if already_copied else [])
+        result = {"path": path, "destination": destination, "sha256": expected_sha256,
+                  "bytes": len(raw), "dry_run": dry_run, "already_copied": already_copied,
+                  "eligible": refs["reference_count"] == 0 and reviewed_relative_links,
+                  "moved": False} | refs
+        if dry_run or not result["eligible"]:
+            return result
+        if not already_copied:
+            copy_source(omm, path, destination, expected_sha256, False)
+        if not target.is_file() or _sha(target.read_bytes()) != expected_sha256:
+            raise ValueError("A cópia de destino não confere; a origem foi preservada.")
+        omm.delete_source(path, expected_sha256)
+        return result | {"moved": True, "git_history_changed": False}

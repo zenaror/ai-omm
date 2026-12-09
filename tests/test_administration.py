@@ -69,6 +69,31 @@ class AdminTests(unittest.TestCase):
         self.assertTrue((self.root / "sources/demo/b.md").is_file())
         self.assertEqual(admin_content.list_source_versions(self.omm, path, 10)["items"][0]["revision"], rev)
 
+    def test_guarded_source_move(self):
+        import hashlib
+        old = "sources/demo/unique-case.md"
+        new = "sources/demo/archive/unique-case-renamed.md"
+        content = "# Unique case"
+        sha = hashlib.sha256(content.encode()).hexdigest()
+        self.omm.import_source("demo", "unique-case.md", content)
+        self.omm.import_source("demo", "consumer.md", "See unique-case.md")
+        refs = admin_content.source_references(self.omm, old, sha)
+        self.assertEqual(refs["reference_count"], 1)
+        blocked = admin_content.move_source(self.omm, old, new, sha, True, False)
+        self.assertFalse(blocked["moved"])
+        self.assertFalse((self.root / new).exists())
+        self.omm.delete_source("sources/demo/consumer.md",
+                               hashlib.sha256(b"See unique-case.md").hexdigest())
+        preview = admin_content.move_source(self.omm, old, new, sha, True, True)
+        self.assertTrue(preview["eligible"])
+        self.assertTrue((self.root / old).exists())
+        self.assertFalse((self.root / new).exists())
+        admin_content.copy_source(self.omm, old, new, sha, False)
+        result = admin_content.move_source(self.omm, old, new, sha, True, False)
+        self.assertTrue(result["moved"])
+        self.assertFalse((self.root / old).exists())
+        self.assertEqual((self.root / new).read_text(), content)
+
     def test_backup_rehearsal_keeps_live_data(self):
         from omm import backup_verify
         self.omm.import_source("demo", "original.md", "# Old")
