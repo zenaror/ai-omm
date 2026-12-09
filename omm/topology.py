@@ -116,11 +116,11 @@ def add_historical_source(root: Path, scope: str, name: str, platform: str,
             "path": source_path, "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
-def load_topology(root: Path) -> dict:
+def load_topology(root: Path, candidate: dict | None = None) -> dict:
     """Load and validate portable single-session subagent configuration."""
     path = root / "memory" / "agent-topology.json"
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = candidate if candidate is not None else json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise TopologyError(f"Missing agent topology: {path}") from exc
     except json.JSONDecodeError as exc:

@@ -22,6 +22,9 @@ from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
 from .errors import guard_tool
+from . import administration
+from .http_auth import request_role
+from functools import wraps
 
 
 FULL_USAGE_GUIDE = (
@@ -91,6 +94,13 @@ def build_server(root: Path):
 
     def measured_tool():
         def register(function):
+            if function.__name__.startswith("admin_") or function.__name__ in administration.PRIVILEGED:
+                original = function
+                @wraps(original)
+                def checked(*args, **kwargs):
+                    administration.require_admin(request_role.get())
+                    return original(*args, **kwargs)
+                function = checked
             return server.tool()(execution_errors(usage.wrap(function)))
         return register
 
@@ -613,6 +623,72 @@ def build_server(root: Path):
         result["message"] = "Conversa histórica vinculada ao perfil. Ela não foi criada como agente ativo."
         return result
 
+    @measured_tool()
+    def admin_capabilities() -> dict:
+        """Lista operações administrativas e limites."""
+        return administration.capabilities()
+
+    @measured_tool()
+    def admin_list_memories(scope: str | None = None, status: str | None = None,
+                            cursor: str | None = None, limit: int = 50) -> dict:
+        """Lista metadados e SHA de memórias, inclusive não ativas."""
+        return administration.list_memories(omm, scope, status, cursor, limit)
+
+    @measured_tool()
+    def admin_delete_retracted_memory(record_id: str, expected_sha256: str) -> dict:
+        """Remove uma anotação retirada depois de conferir sua versão."""
+        return administration.delete_memory(omm, record_id, expected_sha256)
+
+    @measured_tool()
+    def admin_review_proposals(proposal_ids: list[str], approve: bool) -> dict:
+        """Revisa sugestões explicitamente selecionadas pela pessoa."""
+        return omm.review_proposals(proposal_ids, approve)
+
+    @measured_tool()
+    def admin_list_sources(scope: str | None = None, cursor: str | None = None,
+                           limit: int = 50) -> dict:
+        """Inventaria fontes por caminho, independentemente do índice."""
+        return administration.list_sources(omm, scope, cursor, limit)
+
+    @measured_tool()
+    def admin_read_catalog(kind: Literal["projects", "topology"]) -> dict:
+        """Lê o cadastro de projetos ou mapa de agentes, com SHA."""
+        return administration.read_catalog(omm, kind)
+
+    @measured_tool()
+    def admin_write_catalog(kind: Literal["projects", "topology"], content: dict,
+                            expected_sha256: str | None = None, dry_run: bool = True) -> dict:
+        """Valida e atualiza o cadastro; simulação por padrão."""
+        return administration.write_catalog(omm, kind, content, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_integrity() -> dict:
+        """Confere dados canônicos e o índice SQLite sem reparar."""
+        return administration.integrity(omm)
+
+    @measured_tool()
+    def admin_backup_status() -> dict:
+        """Lê o recibo de backup, sem credenciais."""
+        return administration.backup_status(omm)
+
+    @measured_tool()
+    def admin_preview_sync() -> dict:
+        """Simula a sincronização com o remoto configurado."""
+        return administration.preview_backup(omm)
+
+    @measured_tool()
+    def admin_start_operation(operation: Literal["rebuild_lexical", "rebuild_semantic",
+                              "compact_index", "backup_local", "sync_backup"],
+                              request_id: str, confirmed: bool = False,
+                              scopes: list[str] | None = None) -> dict:
+        """Inicia manutenção confirmada e devolve identificador de acompanhamento."""
+        return administration.start_operation(omm, operation, request_id, confirmed, scopes)
+
+    @measured_tool()
+    def admin_operation_status(request_id: str) -> dict:
+        """Consulta a operação sem iniciá-la novamente."""
+        return administration.operation_status(omm, request_id)
+
     return server, omm
 
 
@@ -663,6 +739,9 @@ def main() -> None:
             dashboard = start_dashboard(omm, host=args.host, port=int(os.getenv("OMM_WEB_PORT", "8001")))
             print(f"Painel web OMM iniciado na porta {dashboard.server_port}.", flush=True)
         token = os.getenv("OMM_MCP_TOKEN", "")
+        admin_token = os.getenv("OMM_MCP_ADMIN_TOKEN", "")
+        if admin_token and (len(admin_token) < 32 or len(token) < 32 or admin_token == token):
+            raise SystemExit("Configure tokens MCP e ADM distintos, com pelo menos 32 caracteres.")
         if token:
             if len(token) < 32:
                 raise SystemExit("OMM_MCP_TOKEN precisa ter pelo menos 32 caracteres.")
@@ -672,7 +751,7 @@ def main() -> None:
                 raise SystemExit("Autenticação HTTP requer o extra MCP instalado.") from exc
             from .http_auth import BearerTokenMiddleware
             app = server.streamable_http_app(host=args.host, stateless_http=True)
-            uvicorn.run(BearerTokenMiddleware(app, token), host=args.host, port=args.port)
+            uvicorn.run(BearerTokenMiddleware(app, token, admin_token), host=args.host, port=args.port)
         else:
             bind_address = os.getenv("OMM_BIND_ADDRESS", "127.0.0.1")
             if bind_address not in {"127.0.0.1", "localhost", "::1"} and not token:
