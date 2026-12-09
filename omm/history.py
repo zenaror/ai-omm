@@ -103,6 +103,14 @@ def show_history_import(root: Path, import_id: str) -> dict:
 
 
 def accept_history(root: Path, import_id: str, approved_by: str) -> list[MemoryRecord]:
+    # Coordinate the legacy CLI with MCP review; do not allow simultaneous
+    # writes to a pending import from different interfaces.
+    from .locking import data_lock
+    with data_lock(root):
+        return _accept_history_locked(root, import_id, approved_by)
+
+
+def _accept_history_locked(root: Path, import_id: str, approved_by: str) -> list[MemoryRecord]:
     if not approved_by.strip():
         raise HistoryImportError("approved_by cannot be empty")
     root = root.resolve()

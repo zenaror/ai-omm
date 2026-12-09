@@ -253,8 +253,15 @@ def stage_import(omm, bundle, request_id):
 
 def review_import(omm, import_id, expected_sha256, approve, actor):
     from .models import now_iso
-    if not re.fullmatch(r"native-[A-Za-z0-9][A-Za-z0-9_-]{0,79}", import_id):
-        raise ValueError("Somente importações criadas pelo fluxo nativo são revisadas aqui.")
+    from .history import _validate_bundle
+    from uuid import UUID
+    native = bool(re.fullmatch(r"native-[A-Za-z0-9][A-Za-z0-9_-]{0,79}", import_id))
+    if not native:
+        try:
+            if str(UUID(import_id)) != import_id:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Identificador de importação inválido.") from None
     if not isinstance(actor, str) or not actor.strip() or len(actor) > 120 or find_credentials(actor):
         raise ValueError("Informe o responsável pela revisão.")
     with omm.operation_lock():
@@ -263,8 +270,23 @@ def review_import(omm, import_id, expected_sha256, approve, actor):
         staged = json.loads(raw)
         if _sha(raw) != expected_sha256:
             raise ValueError("Importação mudou; leia o SHA atual.")
-        if staged["status"] not in {"pending_review", "applying"}:
-            raise ValueError("Importação já revisada.")
+        if staged.get("id") != import_id or staged["status"] not in {"pending_review", "applying"}:
+            raise ValueError("Importação já revisada ou identidade inválida.")
+        if not native:
+            if len(raw) > 1024 * 1024 or len(staged.get("records", [])) > 100 or find_credentials(raw.decode()):
+                raise ValueError("Importação legada excede os limites ou contém possível credencial.")
+            _validate_bundle(raw)
+            if staged["status"] == "applying" and staged.get("admin_review_version") != 1:
+                raise ValueError("A revisão anterior não tem identidade nativa.")
+            if staged["status"] == "pending_review":
+                # The old CLI wrote records with random IDs before updating the
+                # import. A matching session or source could mean partial prior
+                # acceptance; refuse both approval and rejection until reviewed.
+                source_ref = staged["source_ref"]
+                session_id = staged["session_id"]
+                if any(r.session_id == session_id or r.source == source_ref
+                       or source_ref in r.evidence for r in omm.records()):
+                    raise ValueError("Há anotações com a mesma sessão ou origem; concilie antes de revisar o lote legado.")
         if staged["status"] == "applying":
             if not approve or staged.get("approved_by") != actor:
                 raise ValueError("Retome a aprovação anterior com o mesmo responsável.")
@@ -275,7 +297,7 @@ def review_import(omm, import_id, expected_sha256, approve, actor):
         records = _history_records(omm, staged, actor)
         # Mark intent before writing the batch. The stable records are checked on retry.
         if staged["status"] != "applying":
-            staged.update(status="applying", approved_by=actor)
+            staged.update(status="applying", approved_by=actor, admin_review_version=1)
             _atomic(path, _json(staged))
         current = {r.id: r for r in omm.records()}
         pending = []

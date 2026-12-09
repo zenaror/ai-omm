@@ -24,7 +24,9 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
 - `admin_list_imports`, `admin_read_import`, `admin_list_handoffs`:
   leitura paginada dos históricos. Se a fotografia mudar, reinicie a página.
 - `admin_stage_history`, `admin_review_history`: preparação e revisão de novos
-  lotes históricos nativos; uma aprovação interrompida retoma os mesmos IDs.
+  lotes históricos nativos ou legados ainda não aplicados; uma aprovação
+  interrompida retoma os mesmos IDs. Lotes legados com sessão/origem já presente
+  exigem conciliação, para evitar duplicar registros de uma aprovação antiga.
 - `admin_retire_registry`: consulta referências literais antes de remover
   skills ou papéis. Referências antigas podem bloquear por prudência; não
   há garantia de que o texto capture consumidores externos ao acervo.
@@ -64,7 +66,7 @@ Nunca envie credenciais por essas ferramentas.
 ## Limites
 
 A administração ainda não é integral. Faltam fluxos seguros de restauração
-completa de um backup em instância ativa, revisão de importações legadas,
+completa de um backup em instância ativa, conciliação de importações legadas parcialmente aplicadas,
 movimentação com reescrita de todas as referências, configuração dinâmica de
 serviços fora das cotas e agenda, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
 Instalação, atualização dos containers, recuperação de serviço indisponível

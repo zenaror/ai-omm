@@ -730,7 +730,7 @@ def build_server(root: Path):
 
     @measured_tool()
     def admin_review_history(import_id: str, expected_sha256: str, approve: bool, actor: str) -> dict:
-        """Revisa lote histórico nativo; retoma aprovação sem duplicar registros."""
+        """Revisa lote histórico nativo ou legado sem aplicação anterior; retoma por IDs estáveis."""
         return admin_content.review_import(omm, import_id, expected_sha256, approve, actor)
 
     @measured_tool()

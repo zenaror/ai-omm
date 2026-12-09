@@ -94,6 +94,24 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admin_content.review_import(self.omm, stage["id"], stage["sha256"], True, "reviewer")
 
+    def test_legacy_history_review_and_collision(self):
+        import json
+        from omm.history import stage_history
+        bundle = {"format": "omm-history-v1", "platform": "example", "session_id": "legacy",
+                  "source_ref": "legacy-source", "records": [{"kind": "fact", "title": "Example",
+                  "content": "Example", "scope": "demo"}]}
+        staged = stage_history(self.root, json.dumps(bundle).encode())
+        current = admin_content.read_import(self.omm, staged["id"], 0, 10)
+        result = admin_content.review_import(self.omm, staged["id"], current["sha256"], True, "reviewer")
+        self.assertEqual(result["records"], 1)
+        self.assertEqual(len(self.omm.records()), 1)
+        duplicate = stage_history(self.root, json.dumps(bundle).encode())
+        current = admin_content.read_import(self.omm, duplicate["id"], 0, 10)
+        with self.assertRaisesRegex(ValueError, "mesma sessão"):
+            admin_content.review_import(self.omm, duplicate["id"], current["sha256"], True, "reviewer")
+        self.assertEqual(len(self.omm.records()), 1)
+        self.assertEqual(admin_content.read_import(self.omm, duplicate["id"], 0, 10)["status"], "pending_review")
+
     def test_registry_refuses_references(self):
         card = self.omm.save_role("demo/tester", "# Test role")
         path = self.root / "memory/roles/demo/tester.md"
