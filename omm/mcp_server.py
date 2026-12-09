@@ -723,6 +723,22 @@ def build_server(root: Path):
         """Copia uma fonte comum sem sobrescrever destino nem retirar a origem."""
         return admin_content.copy_source(omm, path, destination, expected_sha256, dry_run)
 
+    @measured_tool()
+    def admin_stage_history(bundle: dict, request_id: str) -> dict:
+        """Prepara anotações históricas para revisão, sem ativá-las."""
+        return admin_content.stage_import(omm, bundle, request_id)
+
+    @measured_tool()
+    def admin_review_history(import_id: str, expected_sha256: str, approve: bool, actor: str) -> dict:
+        """Revisa lote histórico nativo; retoma aprovação sem duplicar registros."""
+        return admin_content.review_import(omm, import_id, expected_sha256, approve, actor)
+
+    @measured_tool()
+    def admin_retire_registry(kind: Literal["skill", "role"], name: str,
+                              expected_sha256: str, dry_run: bool = True) -> dict:
+        """Confere consumidores antes de remover uma skill/papel atual."""
+        return admin_content.registry_retire(omm, kind, name, expected_sha256, dry_run)
+
     return server, omm
 
 

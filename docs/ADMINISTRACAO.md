@@ -23,6 +23,11 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   simule e confira o SHA antes de gravar.
 - `admin_list_imports`, `admin_read_import`, `admin_list_handoffs`:
   leitura paginada dos históricos. Se a fotografia mudar, reinicie a página.
+- `admin_stage_history`, `admin_review_history`: preparação e revisão de novos
+  lotes históricos nativos; uma aprovação interrompida retoma os mesmos IDs.
+- `admin_retire_registry`: consulta referências literais antes de remover
+  skills ou papéis. Referências antigas podem bloquear por prudência; não
+  há garantia de que o texto capture consumidores externos ao acervo.
 - `admin_copy_source`: copia Markdown, mantendo o original e sem sobrescrever.
   Revise referências relativas antes de retirar a origem.
 - `admin_list_source_versions`, `admin_restore_source`: recuperação seletiva
@@ -40,8 +45,7 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
 ## Limites
 
 A administração ainda não é integral. Faltam fluxos seguros de restauração
-completa de um backup em instância ativa, exclusão de skills/papéis com
-conferência de consumidores, importação e aprovação do histórico pelo MCP,
+completa de um backup em instância ativa, revisão de importações legadas,
 movimentação com reescrita de todas as referências, configuração dinâmica de
 serviços, e qualificação de resíduos legados de operações interrompidas.
 Instalação, atualização dos containers, recuperação de serviço indisponível

@@ -5,7 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
-from .administration import _safe, _sha, _page
+from .administration import _safe, _sha, _page, _atomic, _json
 from .redaction import find_credentials
 from .source_documents import _editable_source
 from . import maintenance_backup
@@ -61,6 +61,7 @@ def list_handoffs(omm, scope, cursor, limit, expected_snapshot):
                 if stream.read(1) != b"\n":
                     raise ValueError("Use o cursor devolvido pela listagem.")
             rows = []
+            scopes = None if scope is None else set(omm.project_catalog().family(scope))
             for _ in range(1000):
                 raw = stream.readline()
                 if not raw:
@@ -68,7 +69,7 @@ def list_handoffs(omm, scope, cursor, limit, expected_snapshot):
                 if not raw.strip():
                     continue
                 data = json.loads(raw)
-                if scope is not None and data.get("scope", "default") not in omm.project_catalog().family(scope):
+                if scopes is not None and data.get("scope", "default") not in scopes:
                     continue
                 rows.append({k: data.get(k) for k in ("scope", "status", "updated_at", "updated_by",
                                                       "workstream_id", "git_revision")} |
@@ -92,13 +93,17 @@ def _plain_source(omm, path):
     return _safe(omm.root, path)
 
 
+def _receipt_marker(raw):
+    return bool(re.search(rb"(?i)omm[-a-z]*?(?:retirement|curation)[-a-z0-9]*", raw))
+
+
 def _restore_guard(omm, path, target):
     # Refuse to replace receipts, including legacy curation receipts.
     if target.is_file():
         if target.stat().st_size > MAX_SOURCE:
             raise ValueError("Fonte excede o limite.")
         raw = target.read_bytes()
-        if b"omm-curation" in raw.lower() or b"omm-large-curation" in raw.lower():
+        if _receipt_marker(raw):
             raise ValueError("Recibo de curadoria: use o fluxo de retomada.")
     # New native maintenance plans/receipts have exact paths.
     # Inspect their input independently: an unrelated legacy stage must not
@@ -152,7 +157,7 @@ def restore_source(omm, path, revision, expected_current_sha256, expected_versio
         content = raw.decode("utf-8")
         if len(raw) != size or not content.strip() or find_credentials(content):
             raise ValueError("Versão inválida ou com possível credencial.")
-        if b"omm-curation" in raw.lower():
+        if _receipt_marker(raw):
             raise ValueError("Não restaure recibos por esta operação.")
         before = _sha(target.read_bytes()) if target.exists() else None
         after = _sha(raw)
@@ -189,3 +194,163 @@ def copy_source(omm, path, destination, expected_sha256, dry_run):
         return {"path": path, "destination": destination, "sha256": expected_sha256,
                 "dry_run": dry_run, "original_retained": True,
                 "note": "Referências relativas não são reescritas. Revise o destino antes de retirar a origem."}
+
+
+def _history_records(omm, staged, actor):
+    """Deterministic identity makes recovery after a partial write nonduplicating."""
+    from uuid import UUID, uuid5
+    from .models import MemoryRecord
+    catalog = omm.project_catalog()
+    workstream = staged.get("workstream_id")
+    if workstream and not any(w["id"] == workstream for w in omm.store.workstreams()):
+        raise ValueError("Frente de trabalho desconhecida.")
+    records = []
+    for i, value in enumerate(staged["records"]):
+        r = MemoryRecord(
+            id=str(uuid5(UUID("66031f32-81b6-4f05-a375-955dfce0c2bc"), staged["id"] + ":" + str(i))),
+            kind=value["kind"], title=value["title"], content=value["content"],
+            source=value.get("source") or staged["source_ref"], created_by=actor,
+            created_at=staged["staged_at"], status="active",
+            confidence=value.get("confidence"), role=value.get("role"),
+            evidence=list(value.get("evidence", [])) + [staged["source_ref"]],
+            tags=list(value.get("tags", [])) + ["source-platform:" + staged["platform"]],
+            scope=catalog.write_scope(value.get("scope", "default")),
+            session_id=staged["session_id"], workstream_id=workstream)
+        omm._validate_memory_input(r)
+        records.append(r)
+    return records
+
+
+def stage_import(omm, bundle, request_id):
+    from .history import _validate_bundle
+    from .models import now_iso
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", request_id):
+        raise ValueError("Identificador inválido.")
+    raw = _json(bundle)
+    if len(raw) > 1024 * 1024 or find_credentials(raw.decode()):
+        raise ValueError("Importação grande demais ou com possível credencial.")
+    value = _validate_bundle(raw)
+    if len(value["records"]) > 100:
+        raise ValueError("Divida a importação em lotes de até 100 anotações.")
+    with omm.operation_lock():
+        path = _safe(omm.root, "memory/imports/native-" + request_id + ".json")
+        digest = _sha(raw)
+        if path.exists():
+            existing = path.read_bytes()
+            data = json.loads(existing)
+            if data.get("input_sha256") != digest:
+                raise ValueError("Identificador já usado com outra importação.")
+            return {"id": data["id"], "status": data["status"], "sha256": _sha(existing)}
+        staged = {"id": path.stem, "format": value["format"], "platform": value["platform"],
+                  "session_id": value["session_id"], "source_ref": value["source_ref"],
+                  "workstream_id": value.get("workstream_id"), "status": "pending_review",
+                  "records": value["records"], "staged_at": now_iso(), "input_sha256": digest}
+        _history_records(omm, staged, "pending-review")
+        encoded = _json(staged)
+        _atomic(path, encoded)
+        return {"id": staged["id"], "status": staged["status"], "sha256": _sha(encoded)}
+
+
+def review_import(omm, import_id, expected_sha256, approve, actor):
+    from .models import now_iso
+    if not re.fullmatch(r"native-[A-Za-z0-9][A-Za-z0-9_-]{0,79}", import_id):
+        raise ValueError("Somente importações criadas pelo fluxo nativo são revisadas aqui.")
+    if not isinstance(actor, str) or not actor.strip() or len(actor) > 120 or find_credentials(actor):
+        raise ValueError("Informe o responsável pela revisão.")
+    with omm.operation_lock():
+        path = _safe(omm.root, "memory/imports/" + import_id + ".json")
+        raw = path.read_bytes()
+        staged = json.loads(raw)
+        if _sha(raw) != expected_sha256:
+            raise ValueError("Importação mudou; leia o SHA atual.")
+        if staged["status"] not in {"pending_review", "applying"}:
+            raise ValueError("Importação já revisada.")
+        if staged["status"] == "applying":
+            if not approve or staged.get("approved_by") != actor:
+                raise ValueError("Retome a aprovação anterior com o mesmo responsável.")
+        elif not approve:
+            staged.update(status="rejected", reviewed_by=actor, reviewed_at=now_iso())
+            _atomic(path, _json(staged))
+            return {"id": import_id, "status": "rejected"}
+        records = _history_records(omm, staged, actor)
+        # Mark intent before writing the batch. The stable records are checked on retry.
+        if staged["status"] != "applying":
+            staged.update(status="applying", approved_by=actor)
+            _atomic(path, _json(staged))
+        current = {r.id: r for r in omm.records()}
+        pending = []
+        for r in records:
+            if r.id in current:
+                if current[r.id].to_json() != r.to_json():
+                    raise ValueError("Anotação já importada divergiu; revisão necessária.")
+            else:
+                pending.append(r)
+        available, was_current = omm._note_index_snapshot()
+        omm.store.append_many(pending)
+        index_pending = omm._index_written_notes(pending, available, was_current) if pending else True
+        staged.update(status="accepted", accepted_by=actor, accepted_at=now_iso(),
+                      record_ids=[r.id for r in records])
+        _atomic(path, _json(staged))
+        return {"id": import_id, "status": "accepted", "records": len(records),
+                "index_pending": index_pending}
+
+
+def _registry_path(omm, kind, name):
+    part = r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}"
+    if kind == "skill" and re.fullmatch(part, name):
+        return _safe(omm.root, "skills/" + name + "/SKILL.md")
+    if kind == "role" and re.fullmatch(part + r"(?:/" + part + r")*", name):
+        return _safe(omm.root, "memory/roles/" + name + ".md")
+    raise ValueError("Nome inválido.")
+
+
+def registry_retire(omm, kind, name, expected_sha256, dry_run):
+    """Conservative literal-reference check; unknown/invalid files block retirement."""
+    from urllib.parse import unquote_to_bytes
+    with omm.operation_lock():
+        target = _registry_path(omm, kind, name)
+        if not target.is_file():
+            raise FileNotFoundError("Registro ausente.")
+        raw = target.read_bytes()
+        if _sha(raw) != expected_sha256:
+            raise ValueError("Registro mudou desde a leitura.")
+        relative = target.relative_to(omm.root).as_posix()
+        token = name.encode().lower()
+        # Name boundaries avoid matching substrings, while full paths cover
+        # references such as role_file or Markdown links.
+        pattern = re.compile(rb"(?<![a-z0-9_.-])" + re.escape(token) + rb"(?![a-z0-9_.-])")
+        full = relative.encode().lower()
+        blockers = []
+        count = 0
+        for base in ("memory", "skills", "sources"):
+            directory = _safe(omm.root, base)
+            import os
+            for parent, dirs, files in os.walk(directory, followlinks=False):
+                p = Path(parent)
+                if any((p / d).is_symlink() for d in dirs):
+                    raise ValueError("Há um diretório simbólico no acervo; revise a integridade.")
+                for filename in files:
+                    path = p / filename
+                    if path == target or path.suffix.lower() not in {".md", ".json", ".jsonl"}:
+                        continue
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("Há um arquivo não regular no acervo.")
+                    with path.open("rb") as stream:
+                        for line in stream:
+                            lower = line.lower()
+                            if b"%" in lower:
+                                lower += b"\n" + unquote_to_bytes(lower)
+                            if full in lower or pattern.search(lower):
+                                count += 1
+                                if len(blockers) < 50:
+                                    blockers.append(path.relative_to(omm.root).as_posix())
+                                break
+        result = {"path": relative, "sha256": expected_sha256, "dry_run": dry_run,
+                  "reference_count": count, "references": blockers,
+                  "eligible": count == 0}
+        if not dry_run and count == 0:
+            target.unlink()
+            result["deleted"] = True
+        else:
+            result["deleted"] = False
+        return result

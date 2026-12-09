@@ -81,6 +81,27 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admin.start_operation(self.omm, "compact_index", "r1", True, None)
 
+    def test_native_history_replay(self):
+        bundle = {"format": "omm-history-v1", "platform": "example", "session_id": "test",
+                  "source_ref": "example", "records": [{"kind": "fact", "title": "Example",
+                  "content": "Example", "scope": "demo"}]}
+        stage = admin_content.stage_import(self.omm, bundle, "r1")
+        self.assertEqual(admin_content.stage_import(self.omm, bundle, "r1"), stage)
+        self.assertEqual(self.omm.records(), [])
+        result = admin_content.review_import(self.omm, stage["id"], stage["sha256"], True, "reviewer")
+        self.assertEqual(result["records"], 1)
+        self.assertEqual(len(self.omm.records()), 1)
+        with self.assertRaises(ValueError):
+            admin_content.review_import(self.omm, stage["id"], stage["sha256"], True, "reviewer")
+
+    def test_registry_refuses_references(self):
+        card = self.omm.save_role("demo/tester", "# Test role")
+        path = self.root / "memory/roles/demo/tester.md"
+        self.omm.import_source("demo", "ref.md", "See memory/roles/demo/tester.md")
+        checked = admin_content.registry_retire(self.omm, "role", "demo/tester", card["sha256"], False)
+        self.assertFalse(checked["deleted"])
+        self.assertTrue(path.exists())
+
     def test_access(self):
         with patch.dict(os.environ, {"OMM_MCP_ADMIN_TOKEN": "a"*32}):
             with self.assertRaises(ValueError):
