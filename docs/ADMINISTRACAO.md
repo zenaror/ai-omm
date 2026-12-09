@@ -48,6 +48,18 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   o recibo e todo o núcleo do sucessor estão verificados.
 - [Gestão de arquivos](GESTAO_DE_ARQUIVOS.md): curadoria, inspeção, pausa e retomada.
 
+## Conferir uma recuperação
+
+`admin_list_backup_versions` lista revisões do Git local, sem alterar o remoto.
+Use `admin_start_operation` com `operation=verify_backup`, a revisão completa,
+um identificador de pedido novo e confirmação. A operação lê todos os objetos
+canônicos da revisão, verifica seus hashes e formatos, reconstrói a busca
+textual em uma cópia isolada e devolve um recibo. Não substitui a memória ativa,
+não baixa uma revisão do remoto e não declara que o servidor foi restaurado.
+A cópia usa espaço temporário no volume do índice e é retirada ao terminar;
+se a aplicação cair, confira o recibo e use `admin_discard_backup_check`
+para retirar apenas essa área descartável. Espaço insuficiente bloqueia o ensaio.
+
 ## Configurações sem terminal
 
 Use `admin_read_settings` para conferir a configuração e o SHA.

@@ -678,11 +678,11 @@ def build_server(root: Path):
 
     @measured_tool()
     def admin_start_operation(operation: Literal["rebuild_lexical", "rebuild_semantic",
-                              "compact_index", "backup_local", "sync_backup"],
+                              "compact_index", "backup_local", "sync_backup", "verify_backup"],
                               request_id: str, confirmed: bool = False,
-                              scopes: list[str] | None = None) -> dict:
+                              scopes: list[str] | None = None, revision: str | None = None) -> dict:
         """Inicia manutenção confirmada e devolve identificador de acompanhamento."""
-        return administration.start_operation(omm, operation, request_id, confirmed, scopes)
+        return administration.start_operation(omm, operation, request_id, confirmed, scopes, revision)
 
     @measured_tool()
     def admin_operation_status(request_id: str) -> dict:
@@ -764,6 +764,18 @@ def build_server(root: Path):
                              dry_run: bool = True) -> dict:
         """Altera cotas e agenda/pause do backup por SHA; simulação por padrão."""
         return administration.write_settings(omm, overrides, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_list_backup_versions(limit: int = 20) -> dict:
+        """Lista revisões Git locais para ensaio de recuperação."""
+        from .backup_verify import list_versions
+        return list_versions(omm, limit)
+
+    @measured_tool()
+    def admin_discard_backup_check(request_id: str) -> dict:
+        """Retira apenas a cópia descartável de uma conferência interrompida."""
+        from .backup_verify import discard_stage
+        return discard_stage(omm, request_id)
 
     return server, omm
 

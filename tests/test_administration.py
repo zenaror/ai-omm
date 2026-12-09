@@ -69,6 +69,27 @@ class AdminTests(unittest.TestCase):
         self.assertTrue((self.root / "sources/demo/b.md").is_file())
         self.assertEqual(admin_content.list_source_versions(self.omm, path, 10)["items"][0]["revision"], rev)
 
+    def test_backup_rehearsal_keeps_live_data(self):
+        from omm import backup_verify
+        self.omm.import_source("demo", "original.md", "# Old")
+        self.omm.remember(MemoryRecord(kind="fact", title="old", content="old", source="old"))
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.root), *args]).decode().strip()
+        git("init")
+        git("add", "memory", "sources")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "backup")
+        revision = backup_verify.list_versions(self.omm, 1)["items"][0]["revision"]
+        self.omm.import_source("demo", "new.md", "# New")
+        admin.start_operation(self.omm, "verify_backup", "backup-check", True, None, revision)
+        admin._threads[str(admin._job_path(self.omm, "backup-check"))].join(20)
+        state = admin.operation_status(self.omm, "backup-check")
+        self.assertEqual(state["status"], "completed", state)
+        self.assertEqual(state["result"]["records"], 1)
+        self.assertTrue(state["result"]["lexical_index_rebuilt"])
+        self.assertTrue((self.root / "sources/demo/new.md").exists())
+        self.assertFalse(backup_verify._stage(self.omm, "backup-check").exists())
+        self.assertEqual(git("rev-parse", "HEAD"), revision)
+
     def test_receipt_and_replay(self):
         with self.assertRaises(ValueError):
             admin.start_operation(self.omm, "rebuild_lexical", "r1", False, None)

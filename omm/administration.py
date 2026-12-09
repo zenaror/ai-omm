@@ -25,7 +25,7 @@ PRIVILEGED = {"apply_artifact_curation", "prepare_artifact_curation",
               "rebuild_index", "redact_memory_content", "redact_source_spans",
               "delete_source", "delete_image_evidence", "save_skill", "save_role",
               "add_historical_source", "set_memory_status"}
-OPERATIONS = {"rebuild_lexical", "rebuild_semantic", "compact_index", "backup_local", "sync_backup"}
+OPERATIONS = {"rebuild_lexical", "rebuild_semantic", "compact_index", "backup_local", "sync_backup", "verify_backup"}
 CATALOGS = {"projects": "projects.json", "topology": "agent-topology.json"}
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}")
 _guard = Lock()
@@ -225,7 +225,10 @@ def operation_status(omm, request_id):
     return state
 
 
-def _execute(omm, operation, scopes):
+def _execute(omm, operation, scopes, revision=None, request_id=None):
+    if operation == "verify_backup":
+        from .backup_verify import verify_revision
+        return verify_revision(omm, revision, request_id)
     if operation == "rebuild_lexical":
         return {"records": omm.rebuild()}
     if operation == "rebuild_semantic":
@@ -242,13 +245,20 @@ def _execute(omm, operation, scopes):
                                     "conflicts_preserved", "local_copies_preserved") if k in result}
 
 
-def start_operation(omm, operation, request_id, confirmed, scopes):
+def start_operation(omm, operation, request_id, confirmed, scopes, revision=None):
     if operation not in OPERATIONS or not confirmed:
         raise ValueError("Operação conhecida e confirmação explícita são obrigatórias.")
     if scopes is not None and (operation != "rebuild_semantic" or not scopes):
         raise ValueError("Escopos só podem ser usados na reconstrução semântica.")
+    if operation == "verify_backup":
+        if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError("Informe uma revisão Git completa.")
+    elif revision is not None:
+        raise ValueError("Revisão só é usada para verificar backup.")
     path = _job_path(omm, request_id)
     identity = {"operation": operation, "scopes": scopes}
+    if revision is not None:
+        identity["revision"] = revision
     with _guard, data_lock(_safe(omm.root, ".omm/admin-operations-reserve")):
         if path.exists():
             prior = json.loads(path.read_bytes())
@@ -263,7 +273,7 @@ def start_operation(omm, operation, request_id, confirmed, scopes):
                 state = initial | {"status": "running", "started_at": now_iso()}
                 _atomic(path, _json(state))
                 try:
-                    state.update(status="completed", result=_execute(omm, operation, scopes))
+                    state.update(status="completed", result=_execute(omm, operation, scopes, revision, request_id))
                 except Exception as exc:
                     state.update(status="failed", error=error_report(exc, operation)["error"])
                 _atomic(path, _json(state | {"finished_at": now_iso()}))
