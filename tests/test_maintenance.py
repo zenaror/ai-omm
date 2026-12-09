@@ -67,6 +67,40 @@ class MaintenanceTests(unittest.TestCase):
             archive["sha256"], archive["bytes"], archive["format"])
         return self.wait(state["job_id"])
 
+    def test_admin_retire_superseded_legacy_stage(self):
+        from omm import admin_recovery
+        from omm.service import OMM
+        old, members = self.fixture.fixture(unknown=True)
+        old_sha = engine.digest(engine.json_bytes(old))
+        with self.assertRaises(engine.StopCleanup):
+            self.fixture.run_large(old)
+        stage = engine.stage_path(self.root, old_sha, self.scope)
+        new = copy.deepcopy(old)
+        extra = members["extra.json"]
+        new["archives"][0]["known_extra_members"] = [
+            {"path": "extra.json", "bytes": len(extra), "sha256": engine.digest(extra),
+             "kind": "file", "mode": 0o644, "disposition": "keep", "keep": True}]
+        self.assertEqual(self.fixture.run_large(new)["status"], "completed")
+        def parts(manifest):
+            raw = gzip.compress(jobs._bytes(self.plan(self.batch(manifest))), mtime=0)
+            receipt, _ = self.fixture.upload(raw, "Invented plan")
+            return [{"path": receipt["path"], "sha256": receipt["sha256"]}]
+        old_parts, new_parts = parts(old), parts(new)
+        omm = OMM(self.root)
+        def call(sha=None, dry=True):
+            return admin_recovery.retire_superseded(omm, self.scope, old_parts, "archive",
+                                                    new_parts, "archive", sha, dry)
+        preview = call()
+        self.assertEqual(preview["status"], "eligible")
+        self.assertTrue(stage.exists())
+        with self.assertRaises(ValueError):
+            call("0"*64, False)
+        self.assertTrue(stage.exists())
+        self.assertEqual(call(preview["stage_sha256"], False)["status"], "retired")
+        self.assertFalse(stage.exists())
+        self.assertEqual(call()["status"], "already_absent")
+        self.assertEqual(self.fixture.run_large(new)["status"], "already_completed")
+
     def test_prepare_apply_repeat_preserves_core_and_counts_once(self):
         manifest, _ = self.fixture.fixture()
         ready = self.prepare(self.plan(self.batch(manifest)))
