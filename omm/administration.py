@@ -24,7 +24,7 @@ PRIVILEGED = {"apply_artifact_curation", "prepare_artifact_curation",
               "resume_maintenance_job", "pause_maintenance_job", "merge_scope",
               "rebuild_index", "redact_memory_content", "redact_source_spans",
               "delete_source", "delete_image_evidence", "save_skill", "save_role",
-              "add_historical_source"}
+              "add_historical_source", "set_memory_status"}
 OPERATIONS = {"rebuild_lexical", "rebuild_semantic", "compact_index", "backup_local", "sync_backup"}
 CATALOGS = {"projects": "projects.json", "topology": "agent-topology.json"}
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}")

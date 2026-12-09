@@ -22,7 +22,7 @@ from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
 from .errors import guard_tool
-from . import administration, admin_content
+from . import administration, admin_content, admin_recovery
 from .http_auth import request_role
 from functools import wraps
 
@@ -738,6 +738,21 @@ def build_server(root: Path):
                               expected_sha256: str, dry_run: bool = True) -> dict:
         """Confere consumidores antes de remover uma skill/papel atual."""
         return admin_content.registry_retire(omm, kind, name, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_list_legacy_stages(scope: str) -> dict:
+        """Lista áreas antigas de transação para qualificação."""
+        return admin_recovery.list_stages(omm, scope)
+
+    @measured_tool()
+    def admin_retire_superseded_stage(scope: str, old_plan_parts: list[dict], old_batch: str,
+                                      successor_plan_parts: list[dict], successor_batch: str,
+                                      expected_stage_sha256: str | None = None,
+                                      dry_run: bool = True) -> dict:
+        """Retira resíduo inicial de lote substituído, após verificar recibo e preservação."""
+        return admin_recovery.retire_superseded(omm, scope, old_plan_parts, old_batch,
+                                                successor_plan_parts, successor_batch,
+                                                expected_stage_sha256, dry_run)
 
     return server, omm
 

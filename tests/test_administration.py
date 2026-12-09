@@ -102,6 +102,15 @@ class AdminTests(unittest.TestCase):
         self.assertFalse(checked["deleted"])
         self.assertTrue(path.exists())
 
+    def test_stage_list_is_read_only(self):
+        from omm import admin_recovery
+        stage = self.root / "sources/demo/artifacts/.omm-large-curation-0123456789abcdef"
+        (stage / "held").mkdir(parents=True)
+        (stage / "core.pending").write_bytes(b"example")
+        result = admin_recovery.list_stages(self.omm, "demo")
+        self.assertEqual(result["items"][0]["held_entries"], 0)
+        self.assertTrue((stage / "core.pending").exists())
+
     def test_access(self):
         with patch.dict(os.environ, {"OMM_MCP_ADMIN_TOKEN": "a"*32}):
             with self.assertRaises(ValueError):

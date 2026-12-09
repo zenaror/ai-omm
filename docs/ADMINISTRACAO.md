@@ -40,6 +40,10 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   de índices, backup local e sincronização. Identificadores não são reutilizados
   para outro pedido. Uma queda exige conferir o resultado antes de nova execução.
   Recibos gerais ficam no volume local do índice.
+- `admin_list_legacy_stages`, `admin_retire_superseded_stage`: qualifica resíduos
+  de lotes large-v1 substituídos, com os planos de dados original e sucessor.
+  Só retira núcleo inicial gerado, sem originais retidos nem publicação, quando
+  o recibo e todo o núcleo do sucessor estão verificados.
 - [Gestão de arquivos](GESTAO_DE_ARQUIVOS.md): curadoria, inspeção, pausa e retomada.
 
 ## Limites
@@ -47,6 +51,6 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
 A administração ainda não é integral. Faltam fluxos seguros de restauração
 completa de um backup em instância ativa, revisão de importações legadas,
 movimentação com reescrita de todas as referências, configuração dinâmica de
-serviços, e qualificação de resíduos legados de operações interrompidas.
+serviços, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
 Instalação, atualização dos containers, recuperação de serviço indisponível
 e credenciais de implantação continuam no painel de infraestrutura.
