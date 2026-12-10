@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,9 +14,11 @@ from unittest.mock import patch
 
 from omm import artifacts, curation_engine as engine, maintenance as mt
 from omm import backup_worker
+from omm import administration, backup_verify, legacy_cache
 from omm.backup_state import read_backup_state
 from omm.backup_worker import BackupError, _validate_sources, backup_once
 from omm.maintenance_backup import validate_maintenance
+from omm.locking import data_lock
 from omm.restore import restore_on_start
 from omm.service import OMM
 from omm.sync import SyncError, sync_with_backup_report
@@ -231,6 +234,100 @@ class MaintenanceBackupTests(unittest.TestCase):
         backup_once(*args)
         self.assertEqual(read_backup_state(self.root)["state"], "local_only")
         self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), before)
+
+    def test_legacy_cache_is_a_real_backup_blocker_and_survives_interrupted_quarantine(self):
+        self.initialize_git()
+        job_id = self.job()
+        self.run_job(self.root, job_id, "apply")
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "completed")
+        batch = self.plan["batches"][0]
+        archive = batch["manifest"]["archives"][0]
+        recipe = engine.digest(b"synthetic recipe")
+        schema = legacy_cache.SCHEMA
+        identity = {"schema": schema, "root": "/data", "policy": "fixture",
+                    "bundle_sha256": self.identity, "archives": [
+                        {"base_manifest_sha256": batch["manifest_sha256"], "bytes": archive["bytes"],
+                         "id": "fixture", "recipe_bytes": 16, "recipe_sha256": recipe,
+                         "script": batch["name"], "sha256": archive["sha256"]}]}
+        raw = json.dumps({"schema": schema, "identity": identity,
+                          "identity_sha256": engine.digest(json.dumps(identity, separators=(",", ":"), sort_keys=True).encode()),
+                          "generated_script_sha256": {batch["name"]: batch["script_sha256"]},
+                          "records": [{"archive_bytes": archive["bytes"], "archive_sha256": archive["sha256"],
+                                       "declared_members_verified": 2, "parts_verified": 1,
+                                       "recipe_bytes": 16, "recipe_sha256": recipe, "new_ledger": {},
+                                       "verified_utc": "2026-12-08T12:00:00Z"}]}).encode()
+        omm = OMM(self.root)
+        name = ".omm-ledger-repair-0123456789abcdef"
+        source, destination = legacy_cache._locations(omm, self.scope, name)
+        source.mkdir()
+        state_path = source / "state.json"
+        state_path.write_bytes(raw)
+        digest = engine.digest(raw)
+        with self.assertRaisesRegex(BackupError, "formato ainda não aceito"):
+            _validate_sources(self.root)
+        report = administration.integrity(omm, limit=1)
+        self.assertEqual(report["diagnostics"]["items"],
+                         [{"kind": "legacy_cache", "path": state_path.relative_to(self.root).as_posix()}])
+        preview = administration.preview_backup(omm, limit=1)
+        self.assertFalse(preview["ok"])
+        self.assertEqual(preview["diagnostics"]["by_kind"], {"legacy_cache": 1})
+        self.assertEqual(len(preview["local_changes"]["items"]), 1)
+        self.assertIsNotNone(preview["local_changes"]["next_offset"])
+        first = legacy_cache.list_residues(omm, self.scope, limit=1)
+        second = legacy_cache.list_residues(omm, self.scope, cursor=first["next_cursor"])
+        self.assertEqual([row["type"] for row in first["items"] + second["items"]], ["legacy_cache", "native_control"])
+        self.assertEqual(first["items"][0]["sha256"], digest)
+        with self.assertRaises(ValueError):
+            legacy_cache.quarantine(omm, self.scope, "../state.json", job_id)
+        with self.assertRaisesRegex(ValueError, "mudou"):
+            legacy_cache.quarantine(omm, self.scope, name, job_id, "0" * 64, False, True)
+        with self.assertRaisesRegex(ValueError, "explicitamente"):
+            legacy_cache.quarantine(omm, self.scope, name, job_id, digest, False)
+        worker = mt._worker_lock(mt._folder(self.root, self.scope, job_id))
+        with data_lock(worker), self.assertRaisesRegex(ValueError, "ativa"):
+            legacy_cache.quarantine(omm, self.scope, name, job_id)
+        unexpected = source / "original.bin"
+        unexpected.write_bytes(b"an invented unique original")
+        with self.assertRaisesRegex(ValueError, "entradas inesperadas"):
+            legacy_cache.quarantine(omm, self.scope, name, job_id, digest, False, True)
+        self.assertEqual(unexpected.read_bytes(), b"an invented unique original")
+        unexpected.unlink()
+        state_path.unlink()
+        state_path.symlink_to(self.root / "memory/state.json")
+        with self.assertRaises((ValueError, OSError)):
+            legacy_cache.quarantine(omm, self.scope, name, job_id)
+        state_path.unlink()
+        state_path.write_bytes(raw)
+        simulated = legacy_cache.quarantine(omm, self.scope, name, job_id)
+        self.assertEqual(simulated["status"], "eligible")
+        self.assertFalse(destination.exists())
+        self.assertEqual(state_path.read_bytes(), raw)
+
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == state_path:
+                raise OSError("synthetic interruption before unlink")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", interrupt), self.assertRaisesRegex(OSError, "synthetic interruption"):
+            legacy_cache.quarantine(omm, self.scope, name, job_id, digest, False, True)
+        self.assertEqual(state_path.read_bytes(), raw)
+        self.assertTrue(destination.exists())
+        retired = legacy_cache.quarantine(omm, self.scope, name, job_id, digest, False, True)
+        self.assertEqual(retired, legacy_cache.quarantine(omm, self.scope, name, job_id, digest, False, True))
+        self.assertFalse(source.exists())
+        copy = legacy_cache.read_quarantine(omm, self.scope, name, digest)
+        self.assertEqual(base64.b64decode(copy["content_base64"]), raw)
+        self.assertEqual(legacy_cache.list_residues(omm, self.scope)["items"][0]["status"], "quarantined")
+        self.assertEqual(administration.integrity(omm)["checks"]["sources"], "ok")
+        self.assertTrue(administration.preview_backup(omm)["ok"])
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "completed")
+        self.assertTrue(sync_with_backup_report(self.root)["pushed"])
+        revision = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.remote, "rev-parse", "refs/heads/main"), revision)
+        result = backup_verify.verify_revision(omm, revision, "cache-recovery")
+        self.assertTrue(result["lexical_index_rebuilt"])
 
     def test_incoming_ready_and_completed_jobs_pass_fast_forward(self):
         self.initialize_git()

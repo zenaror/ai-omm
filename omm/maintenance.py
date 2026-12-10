@@ -209,6 +209,16 @@ def get_job(root, scope, job_id, members_offset=0, members_limit=0, include_resu
     return result
 
 
+def verify_archive_members(root, scope, inspection_id, expected_inspection_sha256, members):
+    from .artifact_inventory import verify_inspection_members
+    folder = _folder(root, scope, inspection_id)
+    state = _state(folder)
+    if (state.get("scope") != scope or state.get("operation") != "inspect" or state["status"] != "completed"
+            or state["inspection"]["inspection_sha256"] != _hash(expected_inspection_sha256)):
+        raise ValueError("Use a identidade de uma inspeção concluída no mesmo projeto.")
+    return verify_inspection_members(root, scope, folder / "inspection", expected_inspection_sha256, members)
+
+
 def list_jobs(root, scope, cursor=None, limit=20):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Use limit entre 1 e 100.")
@@ -349,10 +359,11 @@ def prepare_curation(root, scope, plan_parts, encoding="json.gz"):
 
 
 def inspect_archive(root, scope, parts, archive_sha256, archive_bytes, format="tar.gz"):
+    from .artifact_inventory import ARCHIVE_FORMATS
     scope_name(scope)
     _hash(archive_sha256)
-    if type(archive_bytes) is not int or archive_bytes <= 0 or format not in {"tar", "tar.gz", "tar.xz"}:
-        raise ValueError("Informe tamanho positivo e um dos formatos TAR, TAR.GZ ou TAR.XZ.")
+    if type(archive_bytes) is not int or archive_bytes <= 0 or format not in ARCHIVE_FORMATS:
+        raise ValueError("Informe tamanho positivo e um dos formatos TAR, TAR.GZ, TAR.XZ ou ZIP.")
     if not isinstance(parts, list) or not 1 <= len(parts) <= 100000 or len(_bytes(parts)) > MAX_PLAN_BYTES:
         raise ValueError("Informe a lista ordenada de partes do pacote.")
     payload = {"scope": scope, "parts": parts, "archive_sha256": archive_sha256,

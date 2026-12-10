@@ -22,7 +22,7 @@ from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
 from .errors import guard_tool
-from . import administration, admin_content, admin_recovery
+from . import administration, admin_content, admin_recovery, legacy_cache
 from .http_auth import request_role
 from functools import wraps
 
@@ -41,7 +41,7 @@ FULL_USAGE_GUIDE = (
     "Para guardar documentos completos em sources/, use import_source. Informe o escopo, o caminho original relativo e o texto Markdown. "
     "Para recuperação programática de fontes, use read_source_batch com janelas de caracteres e SHA esperado; devolva ao modelo apenas recibos, salvo conteúdo necessário ao raciocínio. "
     "Para novos arquivos opacos de recuperação, use upload_artifact/read_artifact; a descrição é pesquisável e os bytes ficam fora do índice. Não migre nem apague acervo anterior automaticamente. "
-    "Para gerir artefatos, use storage_report/list_artifacts. inspect_artifact_archive examina TAR/TAR.GZ/TAR.XZ completos e read_archive_member abre membros verificados em janelas. "
+    "Para gerir artefatos, use storage_report/list_artifacts. inspect_artifact_archive examina TAR/TAR.GZ/TAR.XZ/ZIP completos e read_archive_member abre membros verificados em janelas. "
     "Prepare curadoria autorizada com prepare_artifact_curation: partes de um plano JSON, nunca código enviado. Confira o Markdown técnico, a preservação e o plan_sha256 antes de apply_artifact_curation. "
     "Operações longas devolvem job_id: acompanhe com get_maintenance_job ou list_maintenance_jobs. Retome com resume_maintenance_job e input_sha256; pause com pause_maintenance_job e control_sha256, válido para a geração atual. A pausa vale antes do próximo lote e não desfaz lotes concluídos. "
     "Mantenha registros de manutenção, recibos e áreas temporárias. Estados com índice pendente exigem retomada. Saldo lógico não mede espaço físico livre nem conta novamente lotes já concluídos na validação. "
@@ -270,14 +270,15 @@ def build_server(root: Path):
         return omm.storage_report(scope)
 
     @measured_tool()
-    def list_artifacts(scope: str, cursor: str | None = None, limit: int = 50) -> dict:
+    def list_artifacts(scope: str, cursor: str | None = None, limit: int = 50,
+                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None) -> dict:
         """Lista descritores e tamanhos de recuperação por projeto, com paginação; listar não verifica os bytes do original."""
-        return omm.list_artifacts(scope, cursor, limit)
+        return omm.list_artifacts(scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes)
 
     @measured_tool()
     def inspect_artifact_archive(scope: str, parts: list[dict], archive_sha256: str,
                                  archive_bytes: int, format: str = "tar.gz") -> dict:
-        """Inicia inspeção completa de TAR/TAR.GZ/TAR.XZ no servidor. Parts: path e sha256. Acompanhe pelo job_id; não executa conteúdo."""
+        """Inicia inspeção de TAR/TAR.GZ/TAR.XZ/ZIP. Parts: path e sha256. Acompanhe pelo job_id; não executa conteúdo."""
         return omm.inspect_artifact_archive(scope, parts, archive_sha256, archive_bytes, format)
 
     @measured_tool()
@@ -285,6 +286,13 @@ def build_server(root: Path):
                             expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
         """Inicia leitura de até 262144 bytes de um membro já inspecionado. Consulte o job_id com include_result=true ao concluir."""
         return omm.read_archive_member(scope, inspection_id, member_index, expected_sha256, offset, max_bytes)
+
+    @measured_tool()
+    def verify_archive_members(scope: str, inspection_id: str, expected_inspection_sha256: str,
+                               members: list[dict]) -> dict:
+        """Compara até 200 pares index/sha256 em uma inspeção concluída, sem abrir novos jobs."""
+        from .maintenance import verify_archive_members
+        return verify_archive_members(omm.root, scope, inspection_id, expected_inspection_sha256, members)
 
     @measured_tool()
     def prepare_artifact_curation(scope: str, plan_parts: list[dict], encoding: str = "json.gz") -> dict:
@@ -662,9 +670,9 @@ def build_server(root: Path):
         return administration.write_catalog(omm, kind, content, expected_sha256, dry_run)
 
     @measured_tool()
-    def admin_integrity() -> dict:
-        """Confere dados canônicos e o índice SQLite sem reparar."""
-        return administration.integrity(omm)
+    def admin_integrity(offset: int = 0, limit: int = 25) -> dict:
+        """Confere dados e índice sem reparar; pagina causas e caminhos."""
+        return administration.integrity(omm, offset, limit)
 
     @measured_tool()
     def admin_backup_status() -> dict:
@@ -672,9 +680,9 @@ def build_server(root: Path):
         return administration.backup_status(omm)
 
     @measured_tool()
-    def admin_preview_sync() -> dict:
-        """Simula a sincronização com o remoto configurado."""
-        return administration.preview_backup(omm)
+    def admin_preview_sync(offset: int = 0, limit: int = 25, changes_offset: int = 0) -> dict:
+        """Simula a sincronização; devolve contagens e páginas de causas e caminhos alterados."""
+        return administration.preview_backup(omm, offset, limit, changes_offset)
 
     @measured_tool()
     def admin_start_operation(operation: Literal["rebuild_lexical", "rebuild_semantic",
@@ -743,6 +751,24 @@ def build_server(root: Path):
     def admin_list_legacy_stages(scope: str) -> dict:
         """Lista áreas antigas de transação para qualificação."""
         return admin_recovery.list_stages(omm, scope)
+
+    @measured_tool()
+    def admin_list_legacy_residues(scope: str, cursor: str | None = None, limit: int = 25) -> dict:
+        """Inventário paginado de cache legado, estágio e controles protegidos."""
+        return legacy_cache.list_residues(omm, scope, cursor, limit)
+
+    @measured_tool()
+    def admin_quarantine_legacy_cache(scope: str, name: str, job_id: str,
+                                      expected_sha256: str | None = None,
+                                      dry_run: bool = True, confirmed: bool = False) -> dict:
+        """Qualifica cache legado e, com confirmação e SHA, preserva os bytes antes da retirada."""
+        return legacy_cache.quarantine(omm, scope, name, job_id, expected_sha256, dry_run, confirmed)
+
+    @measured_tool()
+    def admin_read_quarantined_cache(scope: str, name: str, expected_sha256: str,
+                                     offset: int = 0, max_bytes: int = 65536) -> dict:
+        """Recupera a cópia de contingência, verificada por SHA, em janelas base64."""
+        return legacy_cache.read_quarantine(omm, scope, name, expected_sha256, offset, max_bytes)
 
     @measured_tool()
     def admin_retire_superseded_stage(scope: str, old_plan_parts: list[dict], old_batch: str,

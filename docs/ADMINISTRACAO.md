@@ -48,9 +48,12 @@ administrativa. Guarde a chave na configuração da conexão.
 - `admin_list_source_versions`, `admin_restore_source`: recuperação seletiva
   de Markdown comum do histórico Git local. Simule, confira os dois hashes e
   aplique. Não substitui recibos de curadoria, não reescreve commits.
-- `admin_integrity`: validação dos dados e do SQLite descartável.
+- `admin_integrity`: validação dos dados e do SQLite descartável, o banco da busca.
+  Leia `diagnostics.items` para ver o tipo e o caminho de cada problema.
+  Use `next_offset` para abrir a próxima página.
 - `admin_backup_status`, `admin_preview_sync`: recibo e simulação do remoto
-  configurado pelo operador.
+  configurado pelo operador. A simulação separa os problemas dos dados das
+  mudanças locais. Use `changes_offset` para paginar os caminhos alterados.
 - `admin_start_operation`, `admin_operation_status`: manutenção confirmada
   de índices, backup local e sincronização. Identificadores não são reutilizados
   para outro pedido. Uma queda exige conferir o resultado antes de nova execução.
@@ -67,6 +70,29 @@ curadoria terminar, você pode pedir novo backup pelo MCP ou aguardar o próximo
 horário configurado. A atualização automática do backup ao iniciar a OMM
 também preserva a versão local se a versão recebida tiver uma curadoria parcial
 ou voltar atrás em uma operação já registrada.
+
+## Resolver um cache legado que bloqueia o backup
+
+1. Use `admin_integrity` e `admin_list_legacy_residues` no escopo afetado.
+   A listagem distingue um cache antigo, um estágio de curadoria e os
+   controles nativos protegidos. Para arquivos comuns, use `admin_list_sources`.
+2. Use `admin_quarantine_legacy_cache` com o nome do cache e o identificador
+   de uma curadoria concluída. Por padrão, a ferramenta simula. Ela exige que
+   a curadoria cubra todos os pacotes do cache e confere seus recibos e
+   arquivos preservados. Se houver uma atividade em execução ou se o cache
+   contiver entradas inesperadas, o original fica onde está.
+3. Com aprovação, repita com o SHA conferido, `dry_run=false` e `confirmed=true`.
+   A OMM grava e confere a cópia antes de retirar o original. Use os mesmos
+   parâmetros se a operação for interrompida. O recibo identifica a cópia,
+   que acompanha o backup e pode ser recuperada com
+   `admin_read_quarantined_cache`. O conteúdo é devolvido em trechos codificados.
+4. Rode `admin_integrity` e `admin_preview_sync` novamente. Então, se
+   autorizado, sincronize e faça o ensaio de recuperação descrito abaixo.
+
+O fluxo atende ao cache de reconciliação de lotes antigos já substituídos
+por uma curadoria verificável. Estágios de transação têm um fluxo próprio.
+Inventários de inspeções concluídas continuam disponíveis para leitura,
+verificação de membros e backup.
 
 ## Conferir uma recuperação
 

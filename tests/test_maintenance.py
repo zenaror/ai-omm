@@ -339,6 +339,8 @@ class MaintenanceTests(unittest.TestCase):
             server, _ = build_server(self.root)
             schemas = {tool.name: tool.input_schema for tool in await server.list_tools()}
             expected = {"storage_report", "list_artifacts", "inspect_artifact_archive", "read_archive_member",
+                        "verify_archive_members", "admin_list_legacy_residues", "admin_quarantine_legacy_cache",
+                        "admin_read_quarantined_cache",
                         "prepare_artifact_curation", "apply_artifact_curation", "get_maintenance_job",
                         "list_maintenance_jobs", "pause_maintenance_job", "resume_maintenance_job"}
             self.assertTrue(expected <= schemas.keys())

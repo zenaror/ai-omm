@@ -37,7 +37,7 @@ Entrada de `inspect_artifact_archive`:
 ```
 
 Cada parte pode incluir `descriptor_sha256`. A ordem é significativa. Os três
-formatos aceitos são `tar`, `tar.gz` e `tar.xz`. A inspeção confere partes,
+formatos aceitos para inspeção são `tar`, `tar.gz`, `tar.xz` e `zip`. A inspeção confere partes,
 arquivo completo, fim da compressão, fim do TAR e SHA de cada membro regular.
 Nomes repetidos, absolutos ou com `..` são somente metadados. Nenhum membro é
 extraído para esse caminho e links não são seguidos.

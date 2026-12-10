@@ -46,20 +46,27 @@ def _validate_memory(root: Path) -> None:
     if not memory.exists():
         return
     for path in memory.rglob("*"):
+        quarantine = path.relative_to(memory).parts[0] == "admin-quarantine"
+        if quarantine and path.is_symlink():
+            raise BackupError(f"link simbólico na área de quarentena: {path.relative_to(root)}")
         if not path.is_file():
             continue
         try:
-            if path.suffix == ".json":
+            if quarantine:
+                from .legacy_cache import validate_quarantine_file
+                validate_quarantine_file(root, path)
+            elif path.suffix == ".json":
                 json.loads(path.read_text(encoding="utf-8"))
             elif path.suffix == ".jsonl":
                 for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                     if line.strip():
                         json.loads(line)
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             raise BackupError(f"memória inválida em {path.relative_to(root)}: {exc}") from exc
 
 
-def _validate_sources(root: Path) -> None:
+def _source_problems(root: Path):
+    """Yield classified paths. Error details are for local backup logs only."""
     sources = root / "sources"
     if not sources.exists():
         return
@@ -67,44 +74,54 @@ def _validate_sources(root: Path) -> None:
     try:
         maintenance_files = validate_maintenance(root)["files"]
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
-        raise BackupError(f"registros de manutenção inválidos ou ainda incompletos: {exc}") from exc
+        yield "maintenance_invalid", getattr(exc, "path", "sources"), f"registros de manutenção inválidos ou ainda incompletos: {exc}"
+        maintenance_files = None
     blobs, referenced = set(), set()
-    for path in sources.rglob("*"):
+    for path in sorted(sources.rglob("*")):
+        relative = path.relative_to(root).as_posix()
         if path.is_symlink():
-            raise BackupError(f"documentos-fonte não podem apontar para fora da pasta de dados: {path.relative_to(root)}")
+            yield "symbolic_link", relative, "documentos-fonte não podem usar links simbólicos"
+            continue
         if not path.is_file():
             continue
-        if path.relative_to(root).as_posix() in maintenance_files:
-            continue  # This exact file was validated as part of its complete job.
+        if maintenance_files is None:
+            if ".omm-maintenance" in path.relative_to(sources).parts:
+                continue  # This namespace already has a validation blocker.
+        elif relative in maintenance_files:
+            continue
         suffix = path.suffix.lower()
         try:
             if suffix == ".md":
                 path.read_text(encoding="utf-8")
                 if path.name.endswith(CARD_SUFFIX):
-                    read_image(root, path.relative_to(root).as_posix(), "original")
+                    read_image(root, relative, "original")
                 elif path.name.endswith(artifacts.CARD_SUFFIX):
-                    card, _ = artifacts._read(root, path.relative_to(root).as_posix())
+                    card, _ = artifacts._read(root, relative)
                     referenced.add(path.parent / card["artifact"]["filename"])
             elif suffix == ".blob":
                 blobs.add(path)
             elif suffix == ".pdf":
                 if path.stat().st_size > MAX_SOURCE_PDF_BYTES:
-                    raise BackupError(f"PDF-fonte excede 100 MB: {path.relative_to(root)}")
+                    raise BackupError("PDF-fonte excede 100 MB")
                 with path.open("rb") as source:
                     header = source.read(1024)
                 if b"%PDF-" not in header:
-                    raise BackupError(f"PDF-fonte inválido em {path.relative_to(root)}")
+                    raise BackupError("PDF-fonte inválido")
             elif suffix in IMAGE_SUFFIXES:
                 with path.open("rb") as source:
                     inspect_image(source.read(MAX_IMAGE_BYTES + 1))
             else:
-                raise BackupError(
-                    f"formato ainda não aceito em sources/: {path.relative_to(root)} (use Markdown, PDF, PNG, JPEG ou WebP)"
-                )
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise BackupError(f"documento-fonte inválido em {path.relative_to(root)}: {exc}") from exc
-    if blobs - referenced:
-        raise BackupError("há arquivo de recuperação sem descrição válida; nenhum backup foi declarado concluído")
+                kind = "legacy_cache" if (path.name == "state.json" and path.parent.name.startswith(".omm-ledger-repair-")) else "unsupported_source_format"
+                yield kind, relative, "formato ainda não aceito em sources/ (use Markdown, PDF, PNG, JPEG ou WebP)"
+        except (OSError, ValueError, BackupError) as exc:
+            yield "invalid_source", relative, f"documento-fonte inválido: {exc}"
+    for orphan in sorted(blobs - referenced):
+        yield "unreferenced_blob", orphan.relative_to(root).as_posix(), "há arquivo de recuperação sem descrição válida"
+
+
+def _validate_sources(root: Path) -> None:
+    for _, path, detail in _source_problems(root):
+        raise BackupError(f"{detail}: {path}")
 
 
 def _remote_uses_https(url: str) -> bool:

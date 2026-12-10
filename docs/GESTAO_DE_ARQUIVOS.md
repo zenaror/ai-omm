@@ -28,8 +28,9 @@ o conhecimento útil. Os originais que ainda são necessários continuam preserv
 | --- | --- |
 | Ver o tamanho dos dados por área ou projeto | `storage_report` |
 | Listar arquivos guardados para recuperação | `list_artifacts` |
-| Examinar todos os membros de um pacote TAR, TAR.GZ ou TAR.XZ | `inspect_artifact_archive` |
+| Examinar todos os membros de um pacote TAR, TAR.GZ, TAR.XZ ou ZIP | `inspect_artifact_archive` |
 | Abrir um trecho de um membro já examinado | `read_archive_member` |
+| Comparar os hashes esperados de até 200 membros de uma vez | `verify_archive_members` |
 | Conferir um plano sem retirar os originais | `prepare_artifact_curation` |
 | Aplicar o mesmo plano conferido | `apply_artifact_curation` |
 | Consultar andamento, resultado ou inventário do pacote | `get_maintenance_job` |
@@ -69,6 +70,19 @@ O inventário mostra os arquivos existentes. Uma listagem rápida não verifica
 todos os bytes; a inspeção completa faz essa verificação. Outros formatos podem
 continuar guardados e ser recuperados por `read_artifact`, sem interpretação
 automática. Pacotes TAR esparsos e fluxos comprimidos concatenados são recusados.
+
+O ZIP aceita pacotes de até 2 GiB com métodos Stored ou Deflate. A expansão
+total é limitada a 16 GiB e cada membro pode expandir até mil vezes o tamanho
+comprimido. A inspeção confere o CRC e o SHA-256 de cada arquivo. ZIP64, criptografia, volumes
+separados, links, caminhos inválidos e nomes repetidos são recusados. Para
+curadoria que reconstrói um pacote, veja os formatos do motor no contrato
+técnico. A comparação em lote usa o inventário da inspeção. Uma nova leitura
+do pacote é necessária se você precisa verificar novamente os bytes.
+
+Use `list_artifacts` para localizar arquivos por SHA do conteúdo ou tamanho.
+Identifique as partes e sua ordem pelo manifesto do pacote. A OMM confere
+essa ordem, o tamanho total e o SHA do pacote na inspeção. Preserve os
+originais se o vínculo entre as partes depender só de nomes parecidos.
 
 O plano enviado contém somente dados. Ele não permite executar comandos ou
 programas enviados pelo assistente. O acesso usa a autenticação já configurada;
