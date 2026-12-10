@@ -173,6 +173,10 @@ Abra uma anotação inteira que encontrou na busca, ou leia somente o trecho nec
 
 Para uma anotação longa, use `max_chars` (por exemplo, 2000). O resultado informa `total_chars`, `truncated`, `next_start_char` e o `content_sha256` do corpo inteiro. Continue com `start_char` igual a `next_start_char`; os offsets são caracteres Unicode, começando em zero. Se o hash mudar entre trechos, reinicie a leitura da nova versão. `next_start_char: null` indica o fim. Sem esses parâmetros, a chamada continua devolvendo a anotação inteira como antes. Os metadados e evidências permanecem completos.
 
+O MCP publica os campos da resposta em um esquema. Clientes que leem
+respostas estruturadas recebem os mesmos campos do JSON em texto,
+incluindo o corpo e a posição da próxima página quando você pede um trecho.
+
 ```json
 {
   "record_id": "ID_COMPLETO_DA_ANOTACAO",

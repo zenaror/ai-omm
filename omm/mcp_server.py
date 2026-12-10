@@ -1,5 +1,4 @@
 """Optional MCP interface for a shared, Git-backed OMM repository."""
-from __future__ import annotations
 
 import argparse
 import base64
@@ -66,12 +65,38 @@ def build_server(root: Path):
     try:
         from mcp.server.mcpserver import MCPServer
         from mcp.server.mcpserver.exceptions import ToolError
+        from typing_extensions import NotRequired, TypedDict
     except ImportError as exc:  # pragma: no cover - exercised in the optional install
         raise RuntimeError("Servidor MCP opcional ausente. Instale com: pip install '.[mcp]'") from exc
 
     omm = OMM(root)
     omm.init()
     usage = UsageRecorder(omm.root)
+
+    # Keep the schema with the optional MCP dependencies. The SDK reads the
+    # actual return type from the decorated tool to publish the output schema.
+    class MemoryRead(TypedDict):
+        id: str
+        kind: str
+        title: str
+        content: str
+        source: str
+        evidence: list[str]
+        tags: list[str]
+        scope: str
+        confidence: str | None
+        status: str
+        created_at: str
+        created_by: str
+        origin: str
+        currentness: str
+        content_sha256: str
+        start_char: NotRequired[int]
+        end_char: NotRequired[int]
+        total_chars: NotRequired[int]
+        truncated: NotRequired[bool]
+        next_start_char: NotRequired[int | None]
+
     server = MCPServer(
         "One Mind Machine",
         version="0.2.0",
@@ -178,7 +203,7 @@ def build_server(root: Path):
 
     @measured_tool()
     def get_memory(record_id: str, start_char: int = 0,
-                   max_chars: int | None = None) -> dict:
+                   max_chars: int | None = None) -> MemoryRead:
         """Abre uma anotação; max_chars limita o corpo e start_char continua a leitura, sem alterar dados."""
         if start_char < 0 or (max_chars is not None and max_chars < 1):
             raise ValueError("start_char deve ser zero ou positivo; max_chars deve ser positivo.")
@@ -187,18 +212,17 @@ def build_server(root: Path):
         if start_char > total:
             raise ValueError("start_char ultrapassa o tamanho do corpo da anotação.")
         end = total if max_chars is None else min(total, start_char + max_chars)
-        result = {"id": record.id, "kind": record.kind, "title": record.title,
+        result: MemoryRead = {"id": record.id, "kind": record.kind, "title": record.title,
                   "content": record.content[start_char:end], "source": record.source,
                   "evidence": record.evidence, "tags": record.tags, "scope": record.scope,
                   "confidence": record.confidence, "status": record.status,
-                  "created_at": record.created_at, "created_by": record.created_by}
-        result.update(origin="canonical", currentness="not_current" if record.status in {"superseded", "retracted"} else "not_verified",
-                      content_sha256=hashlib.sha256(record.content.encode("utf-8")).hexdigest())
+                  "created_at": record.created_at, "created_by": record.created_by,
+                  "origin": "canonical", "currentness": "not_current" if record.status in {"superseded", "retracted"} else "not_verified",
+                  "content_sha256": hashlib.sha256(record.content.encode("utf-8")).hexdigest()}
         if max_chars is not None or start_char:
             result.update({"start_char": start_char, "end_char": end,
                            "total_chars": total, "truncated": start_char > 0 or end < total,
-                           "next_start_char": end if end < total else None,
-                           "content_sha256": hashlib.sha256(record.content.encode("utf-8")).hexdigest()})
+                           "next_start_char": end if end < total else None})
         return result
 
     @measured_tool()

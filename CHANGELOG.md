@@ -35,6 +35,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Consertado
 
+- A leitura de anotações pelo MCP agora informa ao cliente quais campos a
+  resposta contém. Clientes que leem JSON em texto continuam recebendo
+  o mesmo formato, com suporte à leitura por trechos.
+
 - A OMM preserva os dados locais se o backup recebido na inicialização contiver
   uma curadoria incompleta. Se uma curadoria local bloquear o backup agendado,
   a OMM registra a falha e mantém o agendamento ativo.
