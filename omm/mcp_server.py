@@ -97,6 +97,33 @@ def build_server(root: Path):
         truncated: NotRequired[bool]
         next_start_char: NotRequired[int | None]
 
+    class HandoffPage(TypedDict):
+        scope: str
+        workstream_id: str | None
+        sha256: str
+        status: str
+        git_revision: str | None
+        repository: str | None
+        branch: str | None
+        updated_at: str | None
+        field: str
+        summary_chars: int
+        blocker_count: int
+        question_count: int
+        next_action_count: int
+        unchanged: bool
+        content: str
+        start_char: int
+        total_chars: int
+        next_start_char: int | None
+        selection_warning: str | None
+        checkpoint_exists: bool
+
+    class HandoffPatch(TypedDict):
+        sha256: str
+        changed: bool
+        scope: str
+
     server = MCPServer(
         "One Mind Machine",
         version="0.2.0",
@@ -434,6 +461,23 @@ def build_server(root: Path):
                     observed_revision: str | None = None, observed_repository: str | None = None) -> dict:
         """Lê estado/SHA e procedência; compara revisão completa informada, sem inferir atualidade pela idade."""
         return omm.get_handoff(scope, workstream_id, observed_revision, observed_repository)
+
+    @measured_tool()
+    def get_handoff_page(scope: str = "global", workstream_id: str | None = None,
+                         field: Literal["summary", "blockers", "open_questions", "next_actions", "digest"] = "summary",
+                         start_char: int = 0, max_chars: int = 2500,
+                         expected_sha256: str | None = None, known_sha256: str | None = None) -> HandoffPage:
+        """Lê só um campo do checkpoint ou digest; listas em JSON paginado. Informe known_sha256 apenas se já tem o conteúdo. Contagens indicam bloqueios/perguntas/ações a consultar antes de agir."""
+        from .efficient_handoff import read_handoff_page
+        return read_handoff_page(omm, scope, workstream_id, field, start_char, max_chars,
+                                 expected_sha256, known_sha256)
+
+    @measured_tool()
+    def patch_handoff(scope: str, expected_sha256: str, changes: dict,
+                      actor: str = "agent", workstream_id: str | None = None) -> HandoffPatch:
+        """Altera só campos informados de um checkpoint próprio existente, com SHA obrigatório; listas informadas substituem listas completas."""
+        from .efficient_handoff import patch_handoff as apply_patch
+        return apply_patch(omm, scope, expected_sha256, changes, actor, workstream_id)
 
     @measured_tool()
     def rebuild_index() -> str:
