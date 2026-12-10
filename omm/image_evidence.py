@@ -217,7 +217,8 @@ def import_image(root: Path, scope: str, raw: bytes, metadata: dict) -> dict:
     if exists and blob.read_bytes() != raw:
         raise ValueError("O arquivo existente não corresponde ao hash; nenhuma evidência foi sobrescrita.")
     try:
-        quota = int(os.getenv("OMM_IMAGE_SCOPE_QUOTA_MIB", "0"))
+        from .runtime_settings import quota as configured_quota
+        quota = configured_quota(root, "image_quota_mib", "OMM_IMAGE_SCOPE_QUOTA_MIB")
         if quota < 0:
             raise ValueError
     except ValueError as exc:

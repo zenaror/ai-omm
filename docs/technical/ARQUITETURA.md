@@ -289,12 +289,20 @@ Como o SQLite fica fora dos caminhos canônicos, não deve ser commitado no back
 | `omm/source_documents.py` | Importação segura, chunking Markdown, escopo e proveniência de fontes |
 | `omm/semantic.py` | Embeddings Ollama, cache vetorial e ranking semântico |
 | `omm/mcp_server.py` | Ferramentas e transporte MCP |
+| `omm/artifact_inventory.py`, `omm/maintenance.py` | Inventário, inspeção em fluxo e operações persistentes de arquivos |
+| `omm/curation_engine.py`, `omm/curation_copies.py`, `omm/maintenance_backup.py` | Curadoria transacional instalada, preservação, recibos e validação de sincronização |
 | `omm/cli.py`, `omm/web_server.py` | Interfaces CLI e painel web |
 | `omm/backup_worker.py`, `omm/sync.py`, `omm/restore.py` | Backup, sincronização e restauração Git |
 | `omm/topology.py`, `omm/adapters.py` | Validação de topologia e contratos para hosts de agentes |
 | `omm/performance.py`, `benchmarks/` | Medição operacional e avaliações reproduzíveis |
 
 ## Operações de manutenção
+
+O MCP oferece inventário, inspeção e curadoria de artefatos em segundo plano,
+com planos de dados, hashes, progresso e retomada. Estado e resultados ficam
+nos dados canônicos, não no índice. Veja o [contrato de manutenção de artefatos](MANUTENCAO_DE_ARTEFATOS.md).
+Operações comuns aguardam a trava de dados durante um lote; a consulta do job
+usa coordenação própria e continua disponível.
 
 - `omm doctor`: valida instalação e configuração local.
 - `omm rebuild`: refaz o índice lexical a partir dos arquivos canônicos.

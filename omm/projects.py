@@ -11,12 +11,12 @@ _SIMPLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}")
 
 
 class ProjectCatalog:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, candidate: dict | None = None):
         path = root / 'memory' / 'projects.json'
         try:
             if path.is_symlink():
                 raise ValueError('symlink')
-            data = json.loads(path.read_text(encoding='utf-8'))
+            data = candidate if candidate is not None else json.loads(path.read_text(encoding='utf-8'))
         except FileNotFoundError:
             data = {'schema_version': 1, 'projects': {}, 'aliases': {}}
         except (OSError, ValueError) as exc:

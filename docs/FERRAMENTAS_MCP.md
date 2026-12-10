@@ -19,6 +19,8 @@ consultar um nome antigo. Os projetos relacionados continuam separados.
 | Encontrar uma anotação | `search` → `get_memory` |
 | Conferir um documento | `search_sources` → `read_source` |
 | Conferir uma imagem | `list_image_evidence` → `read_image_evidence` |
+| Medir e organizar arquivos guardados | `storage_report`, `list_artifacts` → `prepare_artifact_curation` |
+| Acompanhar ou retomar uma limpeza | `get_maintenance_job` → `resume_maintenance_job` |
 | Procurar pelo assunto | `semantic_search` → `semantic_index_status` se precisar |
 | Sugerir algo para guardar | `propose_memory` |
 | Guardar diretamente, com pedido da pessoa | `remember` |
@@ -300,9 +302,25 @@ que você conseguiu restaurar os bytes.
 Originais e descrições ficam juntos em `sources/<projeto>/artifacts/` e fazem
 parte do backup Git normal. **Atualize os serviços da OMM e de backup antes de
 usar este envio**: versões antigas do backup não reconhecem arquivos `.blob`.
-O backup recusa arquivos ausentes, corrompidos ou sem descrição válida. Não há
-ferramenta de remoção de artefatos nesta versão. O acervo anterior em Markdown
-continua intacto; nenhuma migração ou exclusão é automática.
+O backup recusa arquivos ausentes, corrompidos ou sem descrição válida.
+A retirada exige um plano de curadoria conferido; nenhuma migração ou exclusão
+é automática.
+
+### Gestão e curadoria de arquivos
+
+`storage_report` mede o acervo e `list_artifacts` lista os arquivos de um projeto.
+`inspect_artifact_archive` examina um pacote inteiro, e `read_archive_member`
+permite abrir um trecho de um membro já conferido. Essas leituras não apagam originais.
+
+Para uma limpeza autorizada, `prepare_artifact_curation` confere o plano e
+`apply_artifact_curation` aplica a mesma versão pelo hash devolvido. Operações
+longas retornam `job_id`: acompanhe com `get_maintenance_job`, encontre anteriores
+com `list_maintenance_jobs`, pause entre lotes com `pause_maintenance_job` e
+retome com `resume_maintenance_job`. O plano contém dados, nunca comandos enviados.
+
+Veja o [guia de gestão de arquivos](GESTAO_DE_ARQUIVOS.md) para o fluxo completo,
+os limites e o significado dos resultados. Atualize também o serviço de backup
+antes de usar os registros novos de manutenção.
 
 ### `semantic_search`
 

@@ -22,6 +22,9 @@ from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
 from .errors import guard_tool
+from . import administration, admin_content, admin_recovery
+from .http_auth import request_role
+from functools import wraps
 
 
 FULL_USAGE_GUIDE = (
@@ -38,6 +41,10 @@ FULL_USAGE_GUIDE = (
     "Para guardar documentos completos em sources/, use import_source. Informe o escopo, o caminho original relativo e o texto Markdown. "
     "Para recuperação programática de fontes, use read_source_batch com janelas de caracteres e SHA esperado; devolva ao modelo apenas recibos, salvo conteúdo necessário ao raciocínio. "
     "Para novos arquivos opacos de recuperação, use upload_artifact/read_artifact; a descrição é pesquisável e os bytes ficam fora do índice. Não migre nem apague acervo anterior automaticamente. "
+    "Para gerir artefatos, use storage_report/list_artifacts. inspect_artifact_archive examina TAR/TAR.GZ/TAR.XZ completos e read_archive_member abre membros verificados em janelas. "
+    "Prepare curadoria autorizada com prepare_artifact_curation: partes de um plano JSON, nunca código enviado. Confira o Markdown técnico, a preservação e o plan_sha256 antes de apply_artifact_curation. "
+    "Operações longas devolvem job_id: acompanhe com get_maintenance_job ou list_maintenance_jobs. Retome com resume_maintenance_job e input_sha256; pause com pause_maintenance_job e control_sha256, válido para a geração atual. A pausa vale antes do próximo lote e não desfaz lotes concluídos. "
+    "Mantenha registros de manutenção, recibos e áreas temporárias. Estados com índice pendente exigem retomada. Saldo lógico não mede espaço físico livre nem conta novamente lotes já concluídos na validação. "
     "A ferramenta não sobrescreve fontes existentes e bloqueia credenciais detectadas; depois da importação, a busca lexical as encontra automaticamente. "
     "Para corrigir uma fonte, leia o trecho com read_source e use patch_source para pequenas trocas literais, com o sha256 integral atual. Use replace_source para conteúdo inteiro ou delete_source para remover; versões antigas podem permanecer no Git. "
     "Para redigir trechos pequenos sem reenviar o texto sensível, use redact_source_spans com o sha256 da fonte e posições de linha/coluna com tamanho esperado. "
@@ -78,7 +85,7 @@ def build_server(root: Path):
             "Antes de handoff, leia, mescle e use expected_sha256. "
             "Sugira memórias com propose_memory; remember só sob pedido de gravação direta. "
             "Em conflito, releia e mescle; não sobrescreva à força. "
-            "A OMM fornece conhecimento; o cliente executa agentes e ferramentas locais."
+            "A OMM guarda conhecimento e executa manutenção nativa dos dados; o cliente executa os agentes. Não há executor de comandos arbitrários."
         ),
     )
 
@@ -87,6 +94,13 @@ def build_server(root: Path):
 
     def measured_tool():
         def register(function):
+            if function.__name__.startswith("admin_") or function.__name__ in administration.PRIVILEGED:
+                original = function
+                @wraps(original)
+                def checked(*args, **kwargs):
+                    administration.require_admin(request_role.get())
+                    return original(*args, **kwargs)
+                function = checked
             return server.tool()(execution_errors(usage.wrap(function)))
         return register
 
@@ -249,6 +263,59 @@ def build_server(root: Path):
     def read_artifact(path: str, expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
         """Recupera bytes por páginas base64, verificando o original; não é validação de funcionamento do projeto."""
         return artifacts.read_artifact(omm.root, path, expected_sha256, offset, max_bytes)
+
+    @measured_tool()
+    def storage_report(scope: str | None = None) -> dict:
+        """Mede os dados atuais por área/projeto; distingue tamanho lógico de blocos alocados, sem prometer espaço liberado."""
+        return omm.storage_report(scope)
+
+    @measured_tool()
+    def list_artifacts(scope: str, cursor: str | None = None, limit: int = 50) -> dict:
+        """Lista descritores e tamanhos de recuperação por projeto, com paginação; listar não verifica os bytes do original."""
+        return omm.list_artifacts(scope, cursor, limit)
+
+    @measured_tool()
+    def inspect_artifact_archive(scope: str, parts: list[dict], archive_sha256: str,
+                                 archive_bytes: int, format: str = "tar.gz") -> dict:
+        """Inicia inspeção completa de TAR/TAR.GZ/TAR.XZ no servidor. Parts: path e sha256. Acompanhe pelo job_id; não executa conteúdo."""
+        return omm.inspect_artifact_archive(scope, parts, archive_sha256, archive_bytes, format)
+
+    @measured_tool()
+    def read_archive_member(scope: str, inspection_id: str, member_index: int,
+                            expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
+        """Inicia leitura de até 262144 bytes de um membro já inspecionado. Consulte o job_id com include_result=true ao concluir."""
+        return omm.read_archive_member(scope, inspection_id, member_index, expected_sha256, offset, max_bytes)
+
+    @measured_tool()
+    def prepare_artifact_curation(scope: str, plan_parts: list[dict], encoding: str = "json.gz") -> dict:
+        """Confere plano JSON de curadoria enviado como artefatos. Não retira originais; devolve operação persistente para acompanhamento."""
+        return omm.prepare_artifact_curation(scope, plan_parts, encoding)
+
+    @measured_tool()
+    def apply_artifact_curation(scope: str, job_id: str, expected_plan_sha256: str) -> dict:
+        """Aplica plano conferido e autorizado, com hash exato. A execução ocorre no servidor e preserva recibos para retomada."""
+        return omm.apply_artifact_curation(scope, job_id, expected_plan_sha256)
+
+    @measured_tool()
+    def get_maintenance_job(scope: str, job_id: str, members_offset: int = 0,
+                            members_limit: int = 0, include_result: bool = False) -> dict:
+        """Lê progresso sem esperar a operação longa; pagina membros da inspeção ou entrega a leitura pedida com include_result=true."""
+        return omm.get_maintenance_job(scope, job_id, members_offset, members_limit, include_result)
+
+    @measured_tool()
+    def list_maintenance_jobs(scope: str, cursor: str | None = None, limit: int = 20) -> dict:
+        """Lista operações persistentes de manutenção do projeto, inclusive as interrompidas depois de reiniciar o serviço."""
+        return omm.list_maintenance_jobs(scope, cursor, limit)
+
+    @measured_tool()
+    def resume_maintenance_job(scope: str, job_id: str, expected_input_sha256: str) -> dict:
+        """Retoma a mesma entrada por identidade, conferindo diários e recibos. Não inicia outro trabalho nem apaga estado anterior."""
+        return omm.resume_maintenance_job(scope, job_id, expected_input_sha256)
+
+    @measured_tool()
+    def pause_maintenance_job(scope: str, job_id: str, expected_control_sha256: str) -> dict:
+        """Pede pausa antes do próximo lote. O lote em andamento termina sua transação; retiradas concluídas não são desfeitas."""
+        return omm.pause_maintenance_job(scope, job_id, expected_control_sha256)
 
     @measured_tool()
     def import_source(scope: str, relative_path: str, content: str) -> dict:
@@ -556,6 +623,172 @@ def build_server(root: Path):
         result["message"] = "Conversa histórica vinculada ao perfil. Ela não foi criada como agente ativo."
         return result
 
+    @measured_tool()
+    def admin_capabilities() -> dict:
+        """Lista operações administrativas e limites."""
+        return administration.capabilities()
+
+    @measured_tool()
+    def admin_list_memories(scope: str | None = None, status: str | None = None,
+                            cursor: str | None = None, limit: int = 50) -> dict:
+        """Lista metadados e SHA de memórias, inclusive não ativas."""
+        return administration.list_memories(omm, scope, status, cursor, limit)
+
+    @measured_tool()
+    def admin_delete_retracted_memory(record_id: str, expected_sha256: str) -> dict:
+        """Remove uma anotação retirada depois de conferir sua versão."""
+        return administration.delete_memory(omm, record_id, expected_sha256)
+
+    @measured_tool()
+    def admin_review_proposals(proposal_ids: list[str], approve: bool) -> dict:
+        """Revisa sugestões explicitamente selecionadas pela pessoa."""
+        return omm.review_proposals(proposal_ids, approve)
+
+    @measured_tool()
+    def admin_list_sources(scope: str | None = None, cursor: str | None = None,
+                           limit: int = 50) -> dict:
+        """Inventaria fontes por caminho, independentemente do índice."""
+        return administration.list_sources(omm, scope, cursor, limit)
+
+    @measured_tool()
+    def admin_read_catalog(kind: Literal["projects", "topology"]) -> dict:
+        """Lê o cadastro de projetos ou mapa de agentes, com SHA."""
+        return administration.read_catalog(omm, kind)
+
+    @measured_tool()
+    def admin_write_catalog(kind: Literal["projects", "topology"], content: dict,
+                            expected_sha256: str | None = None, dry_run: bool = True) -> dict:
+        """Valida e atualiza o cadastro; simulação por padrão."""
+        return administration.write_catalog(omm, kind, content, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_integrity() -> dict:
+        """Confere dados canônicos e o índice SQLite sem reparar."""
+        return administration.integrity(omm)
+
+    @measured_tool()
+    def admin_backup_status() -> dict:
+        """Lê o recibo de backup, sem credenciais."""
+        return administration.backup_status(omm)
+
+    @measured_tool()
+    def admin_preview_sync() -> dict:
+        """Simula a sincronização com o remoto configurado."""
+        return administration.preview_backup(omm)
+
+    @measured_tool()
+    def admin_start_operation(operation: Literal["rebuild_lexical", "rebuild_semantic",
+                              "compact_index", "backup_local", "sync_backup", "verify_backup"],
+                              request_id: str, confirmed: bool = False,
+                              scopes: list[str] | None = None, revision: str | None = None) -> dict:
+        """Inicia manutenção confirmada e devolve identificador de acompanhamento."""
+        return administration.start_operation(omm, operation, request_id, confirmed, scopes, revision)
+
+    @measured_tool()
+    def admin_operation_status(request_id: str) -> dict:
+        """Consulta a operação sem iniciá-la novamente."""
+        return administration.operation_status(omm, request_id)
+
+    @measured_tool()
+    def admin_list_imports(cursor: str | None = None, limit: int = 25) -> dict:
+        """Lista importações históricas sem carregar os textos no contexto."""
+        return admin_content.list_imports(omm, cursor, limit)
+
+    @measured_tool()
+    def admin_read_import(import_id: str, offset: int = 0, limit: int = 10,
+                          expected_sha256: str | None = None) -> dict:
+        """Lê uma importação histórica em páginas protegidas por SHA."""
+        return admin_content.read_import(omm, import_id, offset, limit, expected_sha256)
+
+    @measured_tool()
+    def admin_list_handoffs(scope: str | None = None, cursor: int = 0, limit: int = 20,
+                            expected_snapshot: str | None = None) -> dict:
+        """Consulta histórico paginado sem abrir todos os resumos de uma vez."""
+        return admin_content.list_handoffs(omm, scope, cursor, limit, expected_snapshot)
+
+    @measured_tool()
+    def admin_list_source_versions(path: str, limit: int = 20) -> dict:
+        """Lista versões locais de uma fonte comum, sem mudar o Git."""
+        return admin_content.list_source_versions(omm, path, limit)
+
+    @measured_tool()
+    def admin_restore_source(path: str, revision: str, expected_current_sha256: str | None = None,
+                             expected_version_sha256: str | None = None, dry_run: bool = True) -> dict:
+        """Recupera uma versão antiga de uma fonte; simule e confirme ambos os hashes."""
+        return admin_content.restore_source(omm, path, revision, expected_current_sha256,
+                                            expected_version_sha256, dry_run)
+
+    @measured_tool()
+    def admin_copy_source(path: str, destination: str, expected_sha256: str, dry_run: bool = True) -> dict:
+        """Copia uma fonte comum sem sobrescrever destino nem retirar a origem."""
+        return admin_content.copy_source(omm, path, destination, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_stage_history(bundle: dict, request_id: str) -> dict:
+        """Prepara anotações históricas para revisão, sem ativá-las."""
+        return admin_content.stage_import(omm, bundle, request_id)
+
+    @measured_tool()
+    def admin_review_history(import_id: str, expected_sha256: str, approve: bool, actor: str) -> dict:
+        """Revisa lote histórico nativo ou legado sem aplicação anterior; retoma por IDs estáveis."""
+        return admin_content.review_import(omm, import_id, expected_sha256, approve, actor)
+
+    @measured_tool()
+    def admin_retire_registry(kind: Literal["skill", "role"], name: str,
+                              expected_sha256: str, dry_run: bool = True) -> dict:
+        """Confere consumidores antes de remover uma skill/papel atual."""
+        return admin_content.registry_retire(omm, kind, name, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_list_legacy_stages(scope: str) -> dict:
+        """Lista áreas antigas de transação para qualificação."""
+        return admin_recovery.list_stages(omm, scope)
+
+    @measured_tool()
+    def admin_retire_superseded_stage(scope: str, old_plan_parts: list[dict], old_batch: str,
+                                      successor_plan_parts: list[dict], successor_batch: str,
+                                      expected_stage_sha256: str | None = None,
+                                      dry_run: bool = True) -> dict:
+        """Retira resíduo inicial de lote substituído, após verificar recibo e preservação."""
+        return admin_recovery.retire_superseded(omm, scope, old_plan_parts, old_batch,
+                                                successor_plan_parts, successor_batch,
+                                                expected_stage_sha256, dry_run)
+
+    @measured_tool()
+    def admin_read_settings() -> dict:
+        """Lê configuração não secreta de cotas e agenda de backup."""
+        return administration.read_settings(omm)
+
+    @measured_tool()
+    def admin_write_settings(overrides: dict, expected_sha256: str | None = None,
+                             dry_run: bool = True) -> dict:
+        """Altera cotas e agenda/pause do backup por SHA; simulação por padrão."""
+        return administration.write_settings(omm, overrides, expected_sha256, dry_run)
+
+    @measured_tool()
+    def admin_list_backup_versions(limit: int = 20) -> dict:
+        """Lista revisões Git locais para ensaio de recuperação."""
+        from .backup_verify import list_versions
+        return list_versions(omm, limit)
+
+    @measured_tool()
+    def admin_discard_backup_check(request_id: str) -> dict:
+        """Retira apenas a cópia descartável de uma conferência interrompida."""
+        from .backup_verify import discard_stage
+        return discard_stage(omm, request_id)
+
+    @measured_tool()
+    def admin_source_references(path: str, expected_sha256: str) -> dict:
+        """Procura referências textuais conservadoras a uma fonte comum."""
+        return admin_content.source_references(omm, path, expected_sha256)
+
+    @measured_tool()
+    def admin_move_source(path: str, destination: str, expected_sha256: str,
+                          reviewed_relative_links: bool = False, dry_run: bool = True) -> dict:
+        """Move Markdown por cópia conferida e retirada sem referências conhecidas."""
+        return admin_content.move_source(omm, path, destination, expected_sha256,
+                                         reviewed_relative_links, dry_run)
+
     return server, omm
 
 
@@ -606,6 +839,9 @@ def main() -> None:
             dashboard = start_dashboard(omm, host=args.host, port=int(os.getenv("OMM_WEB_PORT", "8001")))
             print(f"Painel web OMM iniciado na porta {dashboard.server_port}.", flush=True)
         token = os.getenv("OMM_MCP_TOKEN", "")
+        admin_token = os.getenv("OMM_MCP_ADMIN_TOKEN", "")
+        if admin_token and (len(admin_token) < 32 or len(token) < 32 or admin_token == token):
+            raise SystemExit("Configure tokens MCP e ADM distintos, com pelo menos 32 caracteres.")
         if token:
             if len(token) < 32:
                 raise SystemExit("OMM_MCP_TOKEN precisa ter pelo menos 32 caracteres.")
@@ -615,7 +851,7 @@ def main() -> None:
                 raise SystemExit("Autenticação HTTP requer o extra MCP instalado.") from exc
             from .http_auth import BearerTokenMiddleware
             app = server.streamable_http_app(host=args.host, stateless_http=True)
-            uvicorn.run(BearerTokenMiddleware(app, token), host=args.host, port=args.port)
+            uvicorn.run(BearerTokenMiddleware(app, token, admin_token), host=args.host, port=args.port)
         else:
             bind_address = os.getenv("OMM_BIND_ADDRESS", "127.0.0.1")
             if bind_address not in {"127.0.0.1", "localhost", "::1"} and not token:

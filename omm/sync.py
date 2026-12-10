@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from .git_credentials import credential_entry
 
-from .backup_worker import BackupError, CANONICAL_PATHS, _validate_memory, _validate_sources, _send_backup, _error_category
+from .backup_worker import BackupError, CANONICAL_PATHS, _validate_memory, _validate_sources, _validate_staged_maintenance, _send_backup, _error_category
 from .locking import data_lock
 from .backup_state import backup_lock_root, write_backup_state
 
@@ -193,6 +193,7 @@ def _stage_local(root: Path, author_name: str, author_email: str) -> bool:
         raise SyncError("a sincronização só pode salvar memory/, skills/ e sources/")
     if not staged:
         return False
+    _validate_staged_maintenance(root)
     _run(root, "-c", f"user.name={author_name}", "-c", f"user.email={author_email}",
          "commit", "-m", "chore(omm): salvar alterações locais antes da sincronização")
     return True
@@ -272,6 +273,9 @@ def _resolve_conflicts(root: Path, author_name: str, author_email: str) -> tuple
         stages.setdefault(path, {})[stage] = _stage_bytes(root, stage, path)
     if any(not _inside_canonical(path) for path in stages):
         raise SyncError("o backup também alterou arquivos da aplicação; sincronização cancelada")
+    from .maintenance import is_maintenance_path
+    if any(is_maintenance_path(path) for path in stages):
+        raise SyncError("há conflito em planos ou recibos de manutenção; a sincronização não pode escolher uma fase automaticamente")
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     recovery = root / "memory" / "imports" / "sync-recovery" / stamp
@@ -333,6 +337,8 @@ def _sync_with_backup_locked(root: Path, remote: str = "origin", branch: str = "
                      author_email: str = "omm@localhost") -> dict[str, object]:
     """Save local canonical changes, merge backup updates, preserve conflicts, then push."""
     root = root.resolve()
+    from .maintenance import guard_sync
+    guard_sync(root)
     if _run(root, "rev-parse", "--is-inside-work-tree", check=False) != "true":
         raise SyncError("a pasta de dados ainda não é um repositório Git restaurado")
     if _run(root, "branch", "--show-current") != branch:
@@ -355,6 +361,12 @@ def _sync_with_backup_locked(root: Path, remote: str = "origin", branch: str = "
         raise SyncError("não foi possível localizar a branch remota após buscar o backup")
     behind = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", "HEAD", remote_ref], check=False).returncode == 0
     ahead = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", remote_ref, "HEAD"], check=False).returncode == 0
+    if not ahead:
+        from .maintenance_backup import validate_git_destination
+        try:
+            validate_git_destination(root, remote_ref, fast_forward=behind)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            raise SyncError(f"a versão recebida não passou pela conferência de manutenção: {exc}") from exc
     if behind:
         _run(root, "merge", "--ff-only", remote_ref)
         merged_conflicts, preserved_copies, recovery_manifest = 0, 0, None
@@ -383,8 +395,15 @@ def _sync_with_backup_locked(root: Path, remote: str = "origin", branch: str = "
         if _run(root, "ls-files", "-u"):
             _run(root, "merge", "--abort", check=False)
             raise SyncError("não foi possível resolver todos os arquivos em conflito; alterações locais continuam salvas no Git")
-        _validate_memory(root)
-        _validate_sources(root)
+        try:
+            guard_sync(root)
+            _validate_memory(root)
+            _validate_sources(root)
+            from .maintenance_backup import validate_staged_snapshot
+            validate_staged_snapshot(root)
+        except Exception:
+            _run(root, "merge", "--abort", check=False)
+            raise
         _run(root, "-c", f"user.name={author_name}", "-c", f"user.email={author_email}",
              "commit", "-m", "chore(omm): sincronizar backup")
     target = _run(root, "rev-parse", "HEAD")

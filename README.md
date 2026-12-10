@@ -18,6 +18,12 @@ Os arquivos guardam a memória. O índice só ajuda a encontrá-la e pode ser re
 Também é possível [guardar imagens como evidência](docs/IMAGENS.md), com origem,
 descrição pesquisável e original preservado. Os agentes abrem os pixels só quando precisam.
 
+A conexão também permite [cuidar dos arquivos guardados](docs/GESTAO_DE_ARQUIVOS.md):
+medir espaço, examinar pacotes e executar uma limpeza conferida, com progresso e
+retomada. Essas operações não exigem copiar scripts para o terminal do servidor.
+Veja [Administração pelo MCP](docs/ADMINISTRACAO.md) para inventário, cadastro,
+manutenção da busca, backup e recuperação seletiva.
+
 ## Comece em poucos minutos
 
 Você precisa de Python 3.11 ou mais recente. Na pasta do projeto, instale e prepare a OMM:

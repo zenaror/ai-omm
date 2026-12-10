@@ -12,6 +12,7 @@ import re
 from .errors import OMMError
 from .image_evidence import _atomic_create, safe_path, scope_name
 from .redaction import find_credentials
+from .locking import data_lock
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_CARD_BYTES = 16000
@@ -113,7 +114,8 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
             if stream.read(MAX_BYTES + 1) != raw:
                 raise ValueError("O arquivo existente não confere; nada foi sobrescrito.")
     try:
-        quota = int(os.getenv("OMM_ARTIFACT_SCOPE_QUOTA_MIB", "0"))
+        from .runtime_settings import quota as configured_quota
+        quota = configured_quota(root, "artifact_quota_mib", "OMM_ARTIFACT_SCOPE_QUOTA_MIB")
         if quota < 0:
             raise ValueError
     except ValueError as exc:
@@ -143,6 +145,11 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
 
 
 def read_artifact(root, path, expected_sha256, offset=0, max_bytes=65536):
+    with data_lock(Path(root)):
+        return _read_artifact(root, path, expected_sha256, offset, max_bytes)
+
+
+def _read_artifact(root, path, expected_sha256, offset=0, max_bytes=65536):
     if not isinstance(expected_sha256, str) or not _HASH.fullmatch(expected_sha256):
         raise ValueError("Informe o SHA-256 completo do recibo.")
     if (type(offset) is not int or offset < 0 or type(max_bytes) is not int

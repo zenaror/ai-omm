@@ -493,6 +493,51 @@ class OMM:
                 self._index_schema_valid = False
             return result
 
+    def storage_report(self, scope: str | None = None) -> dict:
+        from .artifact_inventory import storage_report
+        with self.operation_lock():
+            return storage_report(self.root, scope)
+
+    def list_artifacts(self, scope: str, cursor: str | None = None, limit: int = 50) -> dict:
+        from .artifact_inventory import list_artifacts
+        with self.operation_lock():
+            return list_artifacts(self.root, scope, cursor, limit)
+
+    def inspect_artifact_archive(self, scope: str, parts: list[dict], archive_sha256: str,
+                                 archive_bytes: int, format: str = "tar.gz") -> dict:
+        from .maintenance import inspect_archive
+        return inspect_archive(self.root, scope, parts, archive_sha256, archive_bytes, format)
+
+    def read_archive_member(self, scope: str, inspection_id: str, member_index: int,
+                            expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
+        from .maintenance import read_archive_member
+        return read_archive_member(self.root, scope, inspection_id, member_index, expected_sha256, offset, max_bytes)
+
+    def prepare_artifact_curation(self, scope: str, plan_parts: list[dict], encoding: str = "json.gz") -> dict:
+        from .maintenance import prepare_curation
+        return prepare_curation(self.root, scope, plan_parts, encoding)
+
+    def apply_artifact_curation(self, scope: str, job_id: str, expected_plan_sha256: str) -> dict:
+        from .maintenance import apply_curation
+        return apply_curation(self.root, scope, job_id, expected_plan_sha256)
+
+    def get_maintenance_job(self, scope: str, job_id: str, members_offset: int = 0,
+                            members_limit: int = 0, include_result: bool = False) -> dict:
+        from .maintenance import get_job
+        return get_job(self.root, scope, job_id, members_offset, members_limit, include_result)
+
+    def list_maintenance_jobs(self, scope: str, cursor: str | None = None, limit: int = 20) -> dict:
+        from .maintenance import list_jobs
+        return list_jobs(self.root, scope, cursor, limit)
+
+    def resume_maintenance_job(self, scope: str, job_id: str, expected_input_sha256: str) -> dict:
+        from .maintenance import resume_job
+        return resume_job(self.root, scope, job_id, expected_input_sha256)
+
+    def pause_maintenance_job(self, scope: str, job_id: str, expected_control_sha256: str) -> dict:
+        from .maintenance import pause_job
+        return pause_job(self.root, scope, job_id, expected_control_sha256)
+
     def import_image(self, scope: str, raw: bytes, metadata: dict) -> dict:
         with self.operation_lock():
             scope = self.project_catalog().write_scope(scope)

@@ -63,12 +63,19 @@ def _validate_sources(root: Path) -> None:
     sources = root / "sources"
     if not sources.exists():
         return
+    from .maintenance_backup import validate_maintenance
+    try:
+        maintenance_files = validate_maintenance(root)["files"]
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise BackupError(f"registros de manutenção inválidos ou ainda incompletos: {exc}") from exc
     blobs, referenced = set(), set()
     for path in sources.rglob("*"):
         if path.is_symlink():
             raise BackupError(f"documentos-fonte não podem apontar para fora da pasta de dados: {path.relative_to(root)}")
         if not path.is_file():
             continue
+        if path.relative_to(root).as_posix() in maintenance_files:
+            continue  # This exact file was validated as part of its complete job.
         suffix = path.suffix.lower()
         try:
             if suffix == ".md":
@@ -107,10 +114,29 @@ def _remote_uses_https(url: str) -> bool:
     return urlsplit(url).scheme in {"http", "https"}
 
 
+def _validate_staged_maintenance(root: Path) -> None:
+    from .maintenance_backup import validate_staged_snapshot
+    try:
+        validate_staged_snapshot(root)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        # Entry points reject a pre-existing index. These are only the paths
+        # staged by this attempt; their working files and prior commits remain.
+        if _git(root, "rev-parse", "--verify", "HEAD", check=False):
+            _git(root, "reset", "--quiet")
+        else:
+            _git(root, "read-tree", "--empty")
+        raise BackupError(f"o conjunto preparado mudou ou contém uma manutenção incompleta: {exc}") from exc
+
+
 def _backup_once_locked(root: Path, remote: str, branch: str, push_enabled: bool, username: str, token: str,
                 author_name: str, author_email: str, repository_url: str = "") -> tuple[str, str, str]:
     """Commit canonical files when changed, then push the configured branch."""
     root = root.resolve()
+    from .maintenance import guard_sync
+    try:
+        guard_sync(root)
+    except ValueError as exc:
+        raise BackupError(str(exc)) from exc
     if _git(root, "rev-parse", "--is-inside-work-tree") != "true":
         raise BackupError("a pasta configurada não é um repositório Git")
     current_branch = _git(root, "branch", "--show-current")
@@ -144,6 +170,7 @@ def _backup_once_locked(root: Path, remote: str, branch: str, push_enabled: bool
         raise BackupError("o conjunto preparado contém arquivos fora de memory/, skills/ e sources/")
 
     if staged:
+        _validate_staged_maintenance(root)
         _git(root, "-c", f"user.name={author_name}", "-c", f"user.email={author_email}",
              "commit", "-m", "chore(omm): backup project data")
         outcome = "backup salvo em commit local"
@@ -251,14 +278,7 @@ def main() -> None:
         print("Backup automático desativado (OMM_GIT_BACKUP_ENABLED=false).", flush=True)
         return
 
-    schedule = os.getenv("OMM_GIT_BACKUP_SCHEDULE", "0 3 * * *")
-    timezone_name = os.getenv("OMM_GIT_BACKUP_TIMEZONE", "America/Sao_Paulo")
-    try:
-        timezone = ZoneInfo(timezone_name)
-        if not croniter.is_valid(schedule):
-            raise ValueError("agenda cron inválida")
-    except (KeyError, ValueError) as exc:
-        raise SystemExit(f"Configuração do backup inválida: {exc}") from exc
+    from .runtime_settings import backup_policy
     root = Path(args.root)
     remote = os.getenv("OMM_GIT_BACKUP_REMOTE", "origin")
     repository_url = os.getenv("OMM_GIT_BACKUP_REPOSITORY_URL", "").strip()
@@ -268,14 +288,35 @@ def main() -> None:
     token = os.getenv("OMM_GIT_BACKUP_TOKEN", "")
     author_name = os.getenv("OMM_GIT_BACKUP_AUTHOR_NAME", "OMM Backup")
     author_email = os.getenv("OMM_GIT_BACKUP_AUTHOR_EMAIL", "omm@localhost")
-    print(f"Backup OMM ativo: agenda '{schedule}' ({timezone_name}), remoto '{remote}'.", flush=True)
-
+    print("Backup OMM ativo; agenda consultada nos dados administrativos.", flush=True)
+    previous_policy = None
+    next_run = None
     while True:
+        try:
+            policy = backup_policy(root)
+            schedule, timezone_name, paused = policy
+            timezone = ZoneInfo(timezone_name)
+            if not croniter.is_valid(schedule):
+                raise ValueError("agenda inválida")
+        except (OSError, ValueError, KeyError):
+            print("Configuração de backup inválida; revise pela administração.", flush=True)
+            previous_policy = None
+            time.sleep(30)
+            continue
+        if paused:
+            previous_policy = None
+            time.sleep(30)
+            continue
         now = datetime.now(timezone)
-        next_run = croniter(schedule, now).get_next(datetime)
-        delay = max(1.0, (next_run - now).total_seconds())
-        print(f"Próximo backup: {next_run.isoformat()}", flush=True)
-        time.sleep(delay)
+        if policy != previous_policy or next_run is None:
+            next_run = croniter(schedule, now).get_next(datetime)
+            previous_policy = policy
+            print(f"Próximo backup: {next_run.isoformat()}", flush=True)
+        delay = next_run.timestamp() - now.timestamp()
+        if delay > 0:
+            time.sleep(min(30.0, delay))
+            continue
+        next_run = None
         try:
             result = backup_once(root, remote, branch, push_enabled, username, token, author_name, author_email,
                                  repository_url)

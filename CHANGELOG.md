@@ -7,6 +7,14 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Administração pelo MCP: inventário de fontes e memórias, cadastro de projetos e
+  agentes, revisão de sugestões, histórico paginado, manutenção de índices, backup
+  e recuperação seletiva de Markdown. Credencial ADM separada é opcional.
+
+- Gestão de arquivos pela conexão MCP: inventário, inspeção de pacotes, leitura
+  de membros e curadoria com plano conferido, progresso, pausa e retomada.
+  Operações preservam recibos e reconhecem lotes já concluídos sem repetir a soma.
+
 - Projetos podem ter nomes antigos como atalhos: o painel mostra uma entrada,
   as consultas incluem os históricos e novas gravações usam o nome principal.
   Os históricos e as evidências originais são preservados; endereços antigos
@@ -20,6 +28,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
   explícita da medição, e sugere compactação quando há bastante espaço interno livre.
 
 ### Consertado
+
+- A OMM preserva os dados locais se o backup recebido na inicialização contiver
+  uma curadoria incompleta. Se uma curadoria local bloquear o backup agendado,
+  a OMM registra a falha e mantém o agendamento ativo.
 
 - Sincronização e recuperação de backups preservam o protocolo HTTP ou HTTPS
   e a porta do servidor ao autenticar, permitindo acesso direto a um Git interno.
