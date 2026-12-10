@@ -9,9 +9,12 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
-from .git_credentials import credential_entry
 
+from .backup_state import backup_lock_root
 from .backup_worker import BackupError, _validate_memory, _validate_sources
+from .git_credentials import credential_entry
+from .locking import data_lock
+from .maintenance_backup import validate_git_destination
 from .service import OMM
 
 
@@ -77,7 +80,8 @@ def restore_on_start(destination: Path, source: str, branch: str = "main",
                                 capture_output=True, text=True, check=False)
         current_source = result.stdout.strip().rstrip("/") if result.returncode == 0 else ""
         if current_source == source.strip().rstrip("/"):
-            return _update_existing_checkout(destination, branch, username, token)
+            with data_lock(backup_lock_root(destination)), data_lock(destination):
+                return _update_existing_checkout(destination, branch, username, token)
         raise RestoreError("a pasta de dados já contém outro repositório Git; restore automático cancelado")
 
     if not _is_pristine_root(destination):
@@ -163,6 +167,11 @@ def _update_existing_checkout(destination: Path, branch: str, username: str, tok
         return "backup local mais recente", 0
     if not _git_check(destination, "merge-base", "--is-ancestor", "HEAD", remote_ref):
         return "históricos divergentes", 0
+
+    try:
+        validate_git_destination(destination, remote_ref, fast_forward=True)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+        return "atualização adiada", 0
 
     try:
         _run_git(["-C", str(destination), "merge", "--ff-only", remote_ref])

@@ -29,6 +29,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Consertado
 
+- A OMM preserva os dados locais se o backup recebido na inicialização contiver
+  uma curadoria incompleta. Se uma curadoria local bloquear o backup agendado,
+  a OMM registra a falha e mantém o agendamento ativo.
+
 - Sincronização e recuperação de backups preservam o protocolo HTTP ou HTTPS
   e a porta do servidor ao autenticar, permitindo acesso direto a um Git interno.
 

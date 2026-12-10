@@ -133,7 +133,10 @@ def _backup_once_locked(root: Path, remote: str, branch: str, push_enabled: bool
     """Commit canonical files when changed, then push the configured branch."""
     root = root.resolve()
     from .maintenance import guard_sync
-    guard_sync(root)
+    try:
+        guard_sync(root)
+    except ValueError as exc:
+        raise BackupError(str(exc)) from exc
     if _git(root, "rev-parse", "--is-inside-work-tree") != "true":
         raise BackupError("a pasta configurada não é um repositório Git")
     current_branch = _git(root, "branch", "--show-current")

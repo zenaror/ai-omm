@@ -13,6 +13,13 @@ A separação é opt-in, vale para as ferramentas MCP protegidas, não cria
 isolamento por projeto e não substitui o login administrativo do painel.
 Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
 
+Se você usa o ChatGPT pelo túnel MCP, conecte o aplicativo OMM à versão
+atualizada do servidor. Para limpeza, confira se o assistente vê
+`prepare_artifact_curation`, `apply_artifact_curation` e `get_maintenance_job`.
+Se essas ferramentas estiverem ausentes, confira a versão instalada e
+reconecte o aplicativo. Se a operação pedir acesso ADM, use uma conexão
+administrativa. Guarde a chave na configuração da conexão.
+
 ## Gestão
 
 - `admin_list_memories`, `admin_delete_retracted_memory` e
@@ -53,6 +60,13 @@ Com a separação ativa, stdio não recebe automaticamente a autorização ADM.
   Só retira núcleo inicial gerado, sem originais retidos nem publicação, quando
   o recibo e todo o núcleo do sucessor estão verificados.
 - [Gestão de arquivos](GESTAO_DE_ARQUIVOS.md): curadoria, inspeção, pausa e retomada.
+
+Se uma curadoria interrompida bloquear o backup, consulte seu estado com
+`get_maintenance_job` e retome com `resume_maintenance_job`. Quando a
+curadoria terminar, você pode pedir novo backup pelo MCP ou aguardar o próximo
+horário configurado. A atualização automática do backup ao iniciar a OMM
+também preserva a versão local se a versão recebida tiver uma curadoria parcial
+ou voltar atrás em uma operação já registrada.
 
 ## Conferir uma recuperação
 

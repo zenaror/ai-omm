@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 from omm import artifacts, curation_engine as engine, maintenance as mt
 from omm import backup_worker
+from omm.backup_state import read_backup_state
 from omm.backup_worker import BackupError, _validate_sources, backup_once
 from omm.maintenance_backup import validate_maintenance
+from omm.restore import restore_on_start
 from omm.service import OMM
 from omm.sync import SyncError, sync_with_backup_report
 
@@ -118,6 +120,13 @@ class MaintenanceBackupTests(unittest.TestCase):
         self.assertEqual(git(self.root, "status", "--porcelain"), status)
         self.assertFalse((self.root / ".git/MERGE_HEAD").exists())
 
+    def assert_startup_rejected_unchanged(self):
+        before = git(self.root, "rev-parse", "HEAD")
+        status = git(self.root, "status", "--porcelain")
+        self.assertEqual(restore_on_start(self.root, str(self.remote)), ("atualização adiada", 0))
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.root, "status", "--porcelain"), status)
+
     def test_ready_and_completed_curation_are_backed_up_with_real_receipts(self):
         job_id = self.job()
         _validate_sources(self.root)
@@ -200,7 +209,28 @@ class MaintenanceBackupTests(unittest.TestCase):
         mt._save(folder, state)
         self.push_other()
         self.assert_rejected_unchanged()
+        self.assert_startup_rejected_unchanged()
         self.assertFalse(mt._folder(self.root, self.scope, job_id).exists())
+
+    def test_pending_local_job_records_backup_failure_and_allows_retry(self):
+        self.initialize_git()
+        job_id = self.job()
+        folder = mt._folder(self.root, self.scope, job_id)
+        state = mt._state(folder)
+        state.update(status="applying", data_changes_possible=True, transaction_pending=True)
+        mt._save(folder, state)
+        before = git(self.root, "rev-parse", "HEAD")
+        args = (self.root, "origin", "main", False, "", "", "Invented Test", "test@example.invalid")
+        with self.assertRaisesRegex(BackupError, "manutenção aplicada parcialmente"):
+            backup_once(*args)
+        self.assertEqual(read_backup_state(self.root)["state"], "failed")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+
+        self.run_job(self.root, job_id, "apply")
+        self.assertEqual(mt.get_job(self.root, self.scope, job_id)["status"], "completed")
+        backup_once(*args)
+        self.assertEqual(read_backup_state(self.root)["state"], "local_only")
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), before)
 
     def test_incoming_ready_and_completed_jobs_pass_fast_forward(self):
         self.initialize_git()
@@ -222,6 +252,7 @@ class MaintenanceBackupTests(unittest.TestCase):
         mt._atomic(folder / "state.json", state)
         self.push_other()
         self.assert_rejected_unchanged()
+        self.assert_startup_rejected_unchanged()
 
     def test_fast_forward_cannot_delete_a_saved_job(self):
         job_id = self.job()
