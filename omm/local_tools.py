@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -59,10 +60,10 @@ async def tool_call(session, name, arguments):
     result = await session.call_tool(name, arguments)
     if result.is_error:
         raise ValueError("Operação MCP recusada; confira parâmetros, acesso e recibos antes de repetir.")
-    structured = getattr(result, "structured_content", None)
-    # Older tools return JSON text; accept that contract as well.
-    if not isinstance(structured, dict) or not structured:
-        structured = json.loads(next(item.text for item in result.content if item.type == "text"))
+    # Use the existing JSON-text wire contract; structured responses can be
+    # used when the server does not include text.
+    raw_text = next((item.text for item in result.content if item.type == "text"), None)
+    structured = json.loads(raw_text) if raw_text is not None else getattr(result, "structured_content", None)
     if not isinstance(structured, dict):
         raise ValueError("Resposta MCP inválida.")
     return structured
@@ -162,12 +163,22 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _exact_value(value):
+    # Preserve decimal precision and JSON types; Python would otherwise equate
+    # True with 1, and binary floats may round different decimal values equally.
+    if isinstance(value, dict):
+        return ("object", tuple((key, _exact_value(item)) for key, item in sorted(value.items())))
+    if isinstance(value, list):
+        return ("array", tuple(_exact_value(item) for item in value))
+    return (type(value).__name__, value)
+
+
 def load_records(raw, id_field, fields):
     rows = {}
-    for line in raw.decode("utf-8").splitlines():
+    for line in raw.decode("utf-8").split("\n"):
         if not line.strip():
             continue
-        obj = json.loads(line, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        obj = json.loads(line, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=Decimal)
         if not isinstance(obj, dict) or id_field not in obj:
             raise ValueError("Cada linha precisa ser um objeto JSON com ID.")
         ident = obj[id_field]
@@ -178,7 +189,7 @@ def load_records(raw, id_field, fields):
             raise ValueError("ID repetido; comparação ambígua.")
         if any(field not in obj for field in fields):
             raise ValueError("Campo selecionado ausente; não confunda ausência com null.")
-        rows[key] = (ident, canonical({field: obj[field] for field in fields} if fields else obj))
+        rows[key] = (ident, _exact_value({field: obj[field] for field in fields} if fields else obj))
     if not rows:
         raise ValueError("JSONL sem registros; não serve como prova de equivalência.")
     return rows
