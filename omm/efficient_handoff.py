@@ -62,6 +62,8 @@ def read_handoff_page(omm, scope="global", workstream_id=None, field="summary",
 def patch_handoff(omm, scope, expected_sha256, changes, actor="agent", workstream_id=None):
     """Update selected known fields under the existing reentrant operation lock."""
     expected = _hash(expected_sha256)
+    if not isinstance(actor, str) or not actor.strip() or len(actor) > 200 or find_credentials(actor):
+        raise ValueError("Informe um identificador de autor curto, sem credenciais.")
     if not isinstance(changes, dict) or not changes or set(changes) - _MUTABLE:
         raise ValueError("Informe apenas campos editáveis do handoff.")
     for key, value in changes.items():
