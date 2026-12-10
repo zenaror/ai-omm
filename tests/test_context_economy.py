@@ -76,6 +76,10 @@ class LocalToolsTests(unittest.TestCase):
         self.assertEqual(len(differences), 3)
         self.assertTrue(receipt["sample_truncated"])
         self.assertTrue(compare_jsonl(left, left)[0]["equivalent"])
+        close_a = b'{"id":1,"v":0.123456789012345678901}\n'
+        close_b = b'{"id":1,"v":0.123456789012345678902}\n'
+        self.assertFalse(compare_jsonl(close_a, close_b)[0]["equivalent"])
+        self.assertTrue(compare_jsonl(b'{"id":1,"v":1.00}\n', b'{"id":1,"v":1.0}\n')[0]["equivalent"])
         for bad in (b"", b'{"id":1}\n{"id":1}\n', b'{"id":true}\n',
                     b'{"id":1,"id":2}\n', b'{"id":1,"v":NaN}\n'):
             with self.assertRaises(ValueError):
