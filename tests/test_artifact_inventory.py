@@ -9,6 +9,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import warnings
+import zipfile
 from unittest.mock import patch
 
 from omm import artifacts, artifact_inventory as inventory
@@ -67,6 +69,61 @@ class ArtifactInventoryTests(unittest.TestCase):
 
     def blob(self, part):
         return (self.root / part["path"]).parent / (part["sha256"] + ".blob")
+
+    @staticmethod
+    def zip_archive(items, method=zipfile.ZIP_DEFLATED):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", compression=method) as archive:
+            for name, content in items:
+                archive.writestr(name, content)
+        return stream.getvalue()
+
+    def test_zip_verified_pagination_member_read_and_batch_comparison(self):
+        raw = self.zip_archive([("folder/", b""), ("folder/name.txt", b"hello"), ("other", b"abc")])
+        request = self.request(raw, "zip")
+        result = self.inspect(request)
+        digest = hashlib.sha256(b"hello").hexdigest()
+        page = inventory.read_inspection_members(self.output(), 1, 1)
+        self.assertEqual(page["items"][0]["sha256"], digest)
+        self.assertEqual(page["next_offset"], 2)
+        got = inventory.read_archive_member(self.root, **request, member_index=1, expected_member_sha256=digest,
+                                            offset=1, max_bytes=2)
+        self.assertEqual(base64.b64decode(got["content_base64"]), b"el")
+        results = inventory.verify_inspection_members(self.root, "demo", self.output(), result["inspection_sha256"],
+            [{"index": 1, "sha256": digest}, {"index": 2, "sha256": digest},
+             {"index": 0, "sha256": digest}, {"index": 3, "sha256": digest}])
+        self.assertEqual([row["status"] for row in results["items"]], ["matched", "mismatch", "not_regular", "not_found"])
+        self.assertFalse(results["archive_reread"])
+
+    def test_zip_rejects_paths_duplicates_integrity_errors_and_unsupported_features(self):
+        stored = self.zip_archive([("member", b"original")], zipfile.ZIP_STORED)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            duplicate = self.zip_archive([("x", b"a"), ("x", b"b")])
+        fake_zip64 = bytearray(stored)
+        end = fake_zip64.rindex(b"PK\x05\x06")
+        fake_zip64[end + 8:end + 12] = b"\xff" * 4
+        for i, (raw, code, limits) in enumerate((
+                (self.zip_archive([("../x", b"a")]), "UNSAFE_PATH", None),
+                (duplicate, "INVALID_ARCHIVE", None),
+                (stored.replace(b"original", b"modified"), "INVALID_ARCHIVE", None),
+                (bytes(fake_zip64), "UNSUPPORTED_ARCHIVE", None),
+                (stored, "RESOURCE_LIMIT", {"decompressed_bytes": 3}))):
+            with self.subTest(code=code), self.assertRaises(OMMError) as error:
+                self.inspect(self.request(raw, "zip"), str(i), limits=limits)
+            self.assertEqual(error.exception.code, code)
+
+    def test_artifact_filter_keeps_same_blob_descriptions_and_binds_cursor(self):
+        first = self.upload(b"matching", title="Original")
+        self.upload(b"matching", title="Identical copy")
+        self.upload(b"another object", title="Other")
+        page = inventory.list_artifacts(self.root, "demo", limit=1, sha256=first["sha256"], min_bytes=8, max_bytes=8)
+        following = inventory.list_artifacts(self.root, "demo", page["next_cursor"], 1,
+                                             sha256=first["sha256"], min_bytes=8, max_bytes=8)
+        self.assertNotEqual(page["items"][0]["path"], following["items"][0]["path"])
+        self.assertIsNone(following["next_cursor"])
+        with self.assertRaises(OMMError):
+            inventory.list_artifacts(self.root, "demo", page["next_cursor"], sha256=first["sha256"])
 
     def test_storage_reports_canonical_files_and_no_git_or_followed_links(self):
         for area, value in (("memory", b"memory"), ("skills", b"skill"), ("sources/demo", b"source")):

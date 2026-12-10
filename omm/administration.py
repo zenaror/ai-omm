@@ -11,7 +11,7 @@ import tempfile
 from threading import Lock, Thread
 
 from .backup_state import read_backup_state
-from .backup_worker import backup_once, _validate_memory, _validate_sources
+from .backup_worker import BackupError, backup_once, _source_problems, _validate_memory
 from .errors import OMMError, error_report
 from .locking import data_lock, data_lock_held
 from .models import STATUSES, now_iso
@@ -162,22 +162,56 @@ def write_catalog(omm, kind, content, expected_sha256, dry_run):
         return {"dry_run": dry_run, "before_sha256": expected_sha256, "sha256": _sha(raw)}
 
 
-def integrity(omm):
+def _diagnostic_page(entries, offset, limit):
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("Informe posição a partir de zero e limite de 1 a 100.")
+    items, count, by_kind = [], 0, {}
+    for kind, path in entries:
+        if offset <= count < offset + limit:
+            path = path if not find_credentials(path) and path.isprintable() else "[caminho protegido]"
+            items.append({"kind": kind, "path": path[:500]})
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        count += 1
+    return {"items": items, "total": count, "by_kind": by_kind,
+            "next_offset": offset + len(items) if offset + len(items) < count else None}
+
+
+def _data_problems(root, checks, *, full=False):
+    for key, check, path in (("memory", _validate_memory, "memory"),
+                             ("projects", ProjectCatalog, "memory/projects.json")):
+        if key == "projects" and not full:
+            continue
+        checks[key] = "ok"
+        try:
+            check(root)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            checks[key] = "needs_review"
+            yield f"{key}_invalid", path
+    checks["sources"] = "ok"
+    try:
+        for kind, path, _ in _source_problems(root):
+            checks["sources"] = "needs_review"
+            yield kind, path
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        checks["sources"] = "needs_review"
+        yield "sources_unavailable", "sources"
+
+
+def integrity(omm, offset=0, limit=25):
     checks = {}
     with omm.operation_lock():
-        for key, check in (("memory", _validate_memory), ("sources", _validate_sources), ("projects", ProjectCatalog)):
+        def problems():
+            yield from _data_problems(omm.root, checks, full=True)
+            db = _safe(omm.root, ".omm/index.sqlite3")
             try:
-                check(omm.root)
-                checks[key] = "ok"
-            except Exception:
-                checks[key] = "needs_review"
-        db = _safe(omm.root, ".omm/index.sqlite3")
-        try:
-            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3) as con:
-                checks["index"] = "ok" if con.execute("PRAGMA quick_check(1)").fetchone() == ("ok",) else "needs_rebuild"
-        except sqlite3.Error:
-            checks["index"] = "unavailable"
-    return {"checks": checks, "canonical_data_changed": False}
+                with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3) as con:
+                    checks["index"] = "ok" if con.execute("PRAGMA quick_check(1)").fetchone() == ("ok",) else "needs_rebuild"
+            except sqlite3.Error:
+                checks["index"] = "unavailable"
+            if checks["index"] != "ok":
+                yield "index_" + checks["index"], ".omm/index.sqlite3"
+        page = _diagnostic_page(problems(), offset, limit)
+    return {"checks": checks, "diagnostics": page, "canonical_data_changed": False}
 
 
 def backup_status(omm):
@@ -195,12 +229,31 @@ def _backup_args():
                 token=os.getenv("OMM_GIT_BACKUP_TOKEN", ""))
 
 
-def preview_backup(omm):
+def preview_backup(omm, offset=0, limit=25, changes_offset=0):
+    issues = None
+
+    def check(root):
+        nonlocal issues
+        issues = _diagnostic_page(_data_problems(root, {}), offset, limit)
+        if issues["total"]:
+            raise BackupError("dados canônicos com bloqueios; confira a página de diagnóstico")
+
+    # Validate pagination before the check that preview_sync wraps as a data blocker.
+    _diagnostic_page((), offset, limit)
+    _diagnostic_page((), changes_offset, limit)
     with omm.operation_lock():
-        result = preview_sync(omm.root, **_backup_args())
+        result = preview_sync(omm.root, local_data_check=check, **_backup_args())
+    paths = result["local_changes"]
+    changes = _diagnostic_page(((kind, path) for kind, values in paths.items() for path in values),
+                               changes_offset, limit)
+    git_blockers = {
+        "staged_paths": len(paths["staged_paths"]),
+        "outside_paths": len(paths["outside_paths"]),
+    }
     return {k: result[k] for k in ("ok", "dry_run", "local_head", "remote_head", "relationship",
-                                    "local_changes", "conflicts_checked") if k in result} | {
-        "blocking_reason_count": len(result.get("blocking_reasons", []))}
+                                    "conflicts_checked") if k in result} | {
+        "blocking_reason_count": len(result.get("blocking_reasons", [])),
+        "diagnostics": issues, "local_changes": changes, "git_blockers": git_blockers}
 
 
 def _job_path(omm, request_id):

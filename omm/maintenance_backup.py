@@ -31,8 +31,25 @@ STABLE = {"created", "ready", "paused", "needs_resume", "failed", "completed"}
 INSPECTION_FILES = {"request.json", "inspection.json", "members.jsonl", "inspection.pending", "members.pending"}
 
 
-def _fail(message):
-    raise ValueError("Backup de manutenção: " + message)
+class MaintenanceValidationError(ValueError):
+    def __init__(self, message, path="sources"):
+        super().__init__("Backup de manutenção: " + message)
+        self.path = path
+
+
+def _fail(message, path="sources"):
+    raise MaintenanceValidationError(message, path)
+
+
+def _at_path(path, check, *args):
+    try:
+        return check(*args)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if isinstance(exc, MaintenanceValidationError):
+            if exc.path == "sources":
+                exc.path = path
+            raise
+        raise MaintenanceValidationError("falha na verificação do registro.", path) from exc
 
 
 def _integer(value, minimum=0):
@@ -328,7 +345,8 @@ def validate_maintenance(root, *, check_receipts=True, file_verifier=None, retir
         for name in [*directories, *names]:
             path = current / name
             if name.startswith(STAGE_PREFIXES):
-                _fail("há uma área de transação pendente; retome sua operação antes do backup.")
+                _fail("há uma área de transação pendente; retome sua operação antes do backup.",
+                      path.relative_to(root).as_posix())
             if name != ".omm-maintenance":
                 continue
             relative = path.relative_to(root).as_posix()
@@ -340,21 +358,21 @@ def validate_maintenance(root, *, check_receipts=True, file_verifier=None, retir
                     _fail("há um registro desconhecido na área de manutenção.")
                 prefix = folder.relative_to(root).as_posix()
                 _namespace(prefix)
-                files.update(_check_job_files(root, folder))
-                jobs[prefix] = _state_and_input(root, prefix)
+                files.update(_at_path(prefix, _check_job_files, root, folder))
+                jobs[prefix] = _at_path(prefix, _state_and_input, root, prefix)
             if name in directories:
                 directories.remove(name)
     for prefix, record in jobs.items():
         operation = record["state"]["operation"]
         if operation == "inspect":
-            _inspection(root, prefix, record)
+            _at_path(prefix, _inspection, root, prefix, record)
         elif (root / prefix / "inspection").exists():
             _fail("uma operação incompatível contém inventário de inspeção.")
         if operation != "read_member" and (root / prefix / "result.json").exists():
             _fail("uma operação incompatível contém resultado de leitura.")
     for prefix, record in jobs.items():
         if record["state"]["operation"] == "read_member":
-            _member_result(root, prefix, record, jobs)
+            _at_path(prefix, _member_result, root, prefix, record, jobs)
     return {"files": files, "jobs": jobs,
             "receipts": _receipts(root, jobs, file_verifier, retired_exists) if check_receipts else {}}
 

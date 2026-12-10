@@ -7,6 +7,12 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- A OMM confere pacotes ZIP e compara os hashes de vários membros de uma vez.
+  A lista de artefatos pode ser filtrada por tamanho ou SHA.
+- A administração pode qualificar e retirar caches legados que bloqueiam o
+  backup, com simulação e cópia conferida. O diagnóstico mostra os caminhos
+  dos bloqueios em páginas menores.
+
 - Administração pelo MCP: inventário de fontes e memórias, cadastro de projetos e
   agentes, revisão de sugestões, histórico paginado, manutenção de índices, backup
   e recuperação seletiva de Markdown. Credencial ADM separada é opcional.

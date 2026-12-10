@@ -75,7 +75,8 @@ def _is_ancestor(root: Path, older: str, newer: str) -> bool | None:
 
 
 def preview_sync(root: Path, remote: str = "origin", branch: str = "main",
-                 repository_url: str = "", username: str = "", token: str = "") -> dict:
+                 repository_url: str = "", username: str = "", token: str = "",
+                 *, local_data_check=None) -> dict:
     """Read-only sync preflight; it never stages, commits, fetches, merges, or pushes."""
     root = root.resolve()
     if _run(root, "rev-parse", "--is-inside-work-tree", check=False) != "true":
@@ -101,8 +102,11 @@ def preview_sync(root: Path, remote: str = "origin", branch: str = "main",
         blocking_reasons.append("há mudanças fora de memory/, skills/ e sources/")
 
     try:
-        _validate_memory(root)
-        _validate_sources(root)
+        if local_data_check is None:
+            _validate_memory(root)
+            _validate_sources(root)
+        else:
+            local_data_check(root)
     except (BackupError, OSError, ValueError) as exc:
         blocking_reasons.append(f"os dados locais precisam de correção: {exc}")
 

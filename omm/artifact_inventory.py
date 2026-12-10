@@ -15,7 +15,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import tarfile
+import tempfile
+import zipfile
 import zlib
 
 from . import artifacts
@@ -25,6 +28,10 @@ from .image_evidence import scope_name
 _HASH = re.compile(r"[a-f0-9]{64}\Z")
 _CARD = re.compile(r"[a-f0-9]{64}\.artifact\.md\Z")
 _CHUNK = 1024 * 1024
+ARCHIVE_FORMATS = frozenset({"tar", "tar.gz", "tar.xz", "zip"})
+_ZIP_MAX_BYTES = 2 * 1024**3
+_ZIP_MAX_EXPANDED_BYTES = 16 * 1024**3
+_ZIP_MAX_RATIO = 1000
 _LIMITS = {
     "archive_bytes": 100 * 1024**3,
     "decompressed_bytes": 256 * 1024**3,
@@ -139,17 +146,24 @@ def _descriptor(root, scope, relative, expected=None):
     return card, observed, len(raw)
 
 
-def list_artifacts(root, scope, cursor=None, limit=50):
+def list_artifacts(root, scope, cursor=None, limit=50, *, sha256=None, min_bytes=None, max_bytes=None):
     """List live descriptors and cheap blob status; never read blob payloads."""
     scope_name(scope)
     _integer(limit, 1, 200, "Peça de 1 a 200 arquivos por página.")
+    if sha256 is not None:
+        _hash(sha256)
+    lower = 1 if min_bytes is None else _integer(min_bytes, 1, artifacts.MAX_BYTES, "Tamanho mínimo inválido.")
+    upper = artifacts.MAX_BYTES if max_bytes is None else _integer(max_bytes, lower, artifacts.MAX_BYTES, "Tamanho máximo inválido.")
+    filters = {"sha256": sha256, "min_bytes": min_bytes, "max_bytes": max_bytes} if any(
+        value is not None for value in (sha256, min_bytes, max_bytes)) else None
     after = ""
     if cursor is not None:
         try:
             if not isinstance(cursor, str) or len(cursor) > 1024:
                 raise ValueError
             token = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
-            if (set(token) != {"scope", "after"} or token["scope"] != scope
+            if (set(token) != ({"scope", "after", "filters"} if filters else {"scope", "after"})
+                    or token["scope"] != scope or token.get("filters") != filters
                     or not isinstance(token["after"], str) or not 1 <= len(token["after"]) <= 255
                     or any(c in token["after"] for c in ("/", "\\", "\0"))):
                 raise ValueError
@@ -165,11 +179,13 @@ def list_artifacts(root, scope, cursor=None, limit=50):
         names = sorted(entry.name for entry in os.scandir(folder)
                        if entry.name.endswith(artifacts.CARD_SUFFIX) and entry.name > after)
     items = []
-    for name in names[:limit]:
+    for name in names:
         relative = f"sources/{scope}/artifacts/{name}"
         try:
             card, sha, size = _descriptor(root, scope, relative)
             blob = card["artifact"]
+            if not lower <= blob["bytes"] <= upper or (sha256 is not None and sha256 != blob["sha256"]):
+                continue
             # The folder was checked above. lstat the final entry so an unsafe
             # blob link is reported without hiding its valid descriptor.
             blob_path = folder / blob["filename"]
@@ -189,12 +205,19 @@ def list_artifacts(root, scope, cursor=None, limit=50):
                           "recorded_at": card["recorded_at"], "sha256": blob["sha256"],
                           "bytes": blob["bytes"], "blob_status": blob_status, "blob_hash_verified": False})
         except (OMMError, OSError) as exc:
+            if filters:
+                continue
             items.append({"path": relative, "descriptor_status": "unavailable_or_invalid",
                           "error_code": getattr(exc, "code", "STORAGE_UNAVAILABLE"), "blob_hash_verified": False})
+        if len(items) > limit:
+            break
     next_cursor = None
-    if len(names) > limit:
-        next_cursor = base64.urlsafe_b64encode(json.dumps({"scope": scope, "after": names[limit-1]},
-                                                         separators=(",", ":")).encode()).decode("ascii")
+    if len(items) > limit:
+        items.pop()
+        token = {"scope": scope, "after": items[-1]["path"].rsplit("/", 1)[-1]}
+        if filters:
+            token["filters"] = filters
+        next_cursor = base64.urlsafe_b64encode(json.dumps(token, separators=(",", ":")).encode("ascii")).decode("ascii")
     return {"schema": "omm-artifact-list-v1", "scope": scope, "items": items, "next_cursor": next_cursor,
             "listing_consistency": "live_lexicographic", "payloads_read": False}
 
@@ -444,9 +467,106 @@ def _kind(member):
     return "other"
 
 
+def _zip_directory(stream, size, bounds):
+    """Bound the central directory before ZipFile loads it into memory."""
+    stream.seek(max(0, size - 65557))
+    tail = stream.read(65557)
+    end = tail.rfind(b"PK\x05\x06")
+    if end < 0 or len(tail) - end < 22:
+        _error("INVALID_ARCHIVE", "O ZIP não contém um diretório central completo.")
+    disk, directory_disk, here, count, length, start, comment = struct.unpack_from("<4H2LH", tail, end + 4)
+    end_offset = size - len(tail) + end
+    zip64 = False
+    if end_offset >= 20:
+        stream.seek(end_offset - 20)
+        zip64 = stream.read(4) == b"PK\x06\x07"
+    if zip64 or disk or directory_disk or here != count or count == 0xffff or 0xffffffff in (length, start):
+        _error("UNSUPPORTED_ARCHIVE", "ZIP64 e ZIP dividido em discos não são aceitos.")
+    if end + 22 + comment != len(tail) or start + length != end_offset:
+        _error("INVALID_ARCHIVE", "Os limites do diretório central do ZIP são inválidos.")
+    if count > bounds["members"] or length > bounds["tar_metadata_bytes"]:
+        _error("RESOURCE_LIMIT", "O diretório central do ZIP excede o limite.")
+    return count
+
+
+def _zip_path(member, seen):
+    name = member.orig_filename
+    path = name.removesuffix("/")
+    if (not path or "\\" in name or ":" in name or any(ord(c) < 32 for c in name)
+            or any(p in {"", ".", ".."} for p in path.split("/"))):
+        _error("UNSAFE_PATH", "O ZIP contém um caminho de membro inválido.")
+    if path in seen:
+        _error("INVALID_ARCHIVE", "O ZIP contém membros com o mesmo caminho.")
+    seen.add(path)
+    return path
+
+
+def _walk_zip(chunks, archive_sha256, archive_bytes, parts_count, bounds, on_member, on_data, progress):
+    if archive_bytes > _ZIP_MAX_BYTES:
+        _error("RESOURCE_LIMIT", "A inspeção aceita ZIP de até 2 GiB.")
+    with tempfile.TemporaryFile() as stream:
+        for chunk in chunks:
+            stream.write(chunk)
+        count = _zip_directory(stream, archive_bytes, bounds)
+        try:
+            with zipfile.ZipFile(stream, "r", allowZip64=False) as archive:
+                members = archive.infolist()
+                if len(members) != count:
+                    _error("INVALID_ARCHIVE", "A contagem de membros do ZIP não confere.")
+                seen, payload, manifest = set(), 0, 0
+                for index, member in enumerate(members):
+                    path = _zip_path(member, seen)
+                    directory = member.is_dir()
+                    mode = member.external_attr >> 16
+                    kind = stat.S_IFMT(mode) if member.create_system == 3 else 0
+                    if kind not in (0, stat.S_IFDIR if directory else stat.S_IFREG):
+                        _error("UNSUPPORTED_ARCHIVE", "O ZIP contém um link ou membro especial.")
+                    if (member.extract_version >= 45 or member.flag_bits & (1 | 32 | 64)
+                            or member.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}):
+                        _error("UNSUPPORTED_ARCHIVE", "Use ZIP comum, sem criptografia, com método Stored ou Deflate.")
+                    if directory and member.file_size:
+                        _error("INVALID_ARCHIVE", "Um diretório do ZIP declara conteúdo.")
+                    if (member.file_size > min(bounds["decompressed_bytes"], _ZIP_MAX_EXPANDED_BYTES) - payload
+                            or member.file_size > max(1, member.compress_size) * _ZIP_MAX_RATIO):
+                        _error("RESOURCE_LIMIT", "A expansão do ZIP excede o limite de inspeção.")
+                    row = {"index": index, "path": path, "kind": "directory" if directory else "file",
+                           "bytes": member.file_size, "mode": mode & 0o7777, "sha256": None}
+                    digest, position, crc = hashlib.sha256(), 0, 0
+                    with archive.open(member) as content:
+                        while chunk := content.read(_CHUNK):
+                            if position + len(chunk) > member.file_size:
+                                _error("INVALID_ARCHIVE", "Um membro do ZIP excede o tamanho declarado.")
+                            digest.update(chunk)
+                            crc = zlib.crc32(chunk, crc)
+                            if on_data and not directory:
+                                on_data(row, position, chunk)
+                            position += len(chunk)
+                    if position != member.file_size or crc != member.CRC:
+                        _error("INVALID_ARCHIVE", "O tamanho ou CRC de um membro do ZIP não confere.")
+                    if not directory:
+                        row["sha256"] = digest.hexdigest()
+                    payload += position
+                    line = json.dumps(row, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
+                    manifest += len(line)
+                    if len(line) > bounds["member_metadata_bytes"] or manifest > bounds["manifest_bytes"]:
+                        _error("RESOURCE_LIMIT", "O inventário do ZIP excede o limite de metadados.")
+                    on_member(row, line)
+                    if progress and (index + 1) % 100 == 0:
+                        progress("inspecting_members", {"members_completed": index + 1, "payload_bytes_read": payload})
+        except (zipfile.BadZipFile, UnicodeError, EOFError, zlib.error, OverflowError):
+            _error("INVALID_ARCHIVE", "O ZIP está incompleto ou danificado.")
+    return {"archive_sha256": archive_sha256, "archive_bytes": archive_bytes, "format": "zip",
+            "parts_verified": parts_count, "members": count, "payload_bytes": payload,
+            "decompressed_bytes": payload, "archive_verified": True,
+            "member_names_are_metadata_only": True, "content_executed": False, "originals_changed": False}
+
+
 def _walk_archive(root, scope, parts, archive_sha256, archive_bytes, format, bounds,
                   on_member, on_data=None, progress=None):
     checked = _parts(root, scope, parts, archive_sha256, archive_bytes, bounds)
+    if format == "zip":
+        return _walk_zip(_part_chunks(root, scope, checked, archive_sha256, progress), archive_sha256,
+                         archive_bytes, len(checked), bounds, on_member, on_data, progress)
     metadata, depth = [0], [0]
     class LimitedTarInfo(tarfile.TarInfo):
         def _proc_member(self, archive):
@@ -555,8 +675,8 @@ def _request_bytes(scope, parts, archive_sha256, archive_bytes, format, bounds):
     scope_name(scope)
     _hash(archive_sha256)
     _integer(archive_bytes, 1, bounds["archive_bytes"], "O pacote excede o limite de bytes comprimidos.")
-    if format not in {"tar", "tar.gz", "tar.xz"}:
-        _error("INVALID_ARGUMENT", "Use tar, tar.gz ou tar.xz.")
+    if format not in ARCHIVE_FORMATS:
+        _error("INVALID_ARGUMENT", "Use tar, tar.gz, tar.xz ou zip.")
     if not isinstance(parts, list) or not 1 <= len(parts) <= bounds["parts"]:
         _error("RESOURCE_LIMIT", "A quantidade de partes excede o limite de inspeção.")
     for part in parts:
@@ -594,7 +714,7 @@ def _summary(raw, request_sha256=None):
     return value
 
 
-def _read_members_file(path, summary, offset, limit):
+def _read_members_file(path, summary, offset, limit, *, selected=()):
     stream, before = _open_regular(path, _LIMITS["manifest_bytes"])
     digest, count, size, items = hashlib.sha256(), 0, 0, []
     with stream:
@@ -608,7 +728,7 @@ def _read_members_file(path, summary, offset, limit):
                 _error("INTEGRITY_ERROR", "O inventário está incompleto ou contém uma linha grande demais.")
             digest.update(line)
             size += len(line)
-            if offset <= count < offset + limit:
+            if offset <= count < offset + limit or count in selected:
                 item = json.loads(line)
                 if item.get("index") != count:
                     _error("INTEGRITY_ERROR", "A ordem dos membros no inventário mudou.")
@@ -733,6 +853,37 @@ def read_inspection_members(output_dir, offset=0, limit=50, *, expected_inspecti
     count = summary["members"]
     return {"items": items, "offset": offset, "next_offset": offset + len(items) if offset + len(items) < count else None,
             "total_members": count, "inspection_sha256": sha, "archive_sha256": summary["archive_sha256"]}
+
+
+def verify_inspection_members(root, scope, output_dir, expected_inspection_sha256, members):
+    """Compare multiple expected member hashes with one verified manifest scan."""
+    if not isinstance(members, list) or not 1 <= len(members) <= 200:
+        _error("INVALID_ARGUMENT", "Informe de 1 a 200 membros por chamada.")
+    expected = {}
+    for member in members:
+        if not isinstance(member, dict) or set(member) != {"index", "sha256"}:
+            _error("INVALID_ARGUMENT", "Informe índice e SHA-256 para cada membro.")
+        index = _integer(member["index"], 0, _LIMITS["members"] - 1, "Índice de membro inválido.")
+        if index in expected:
+            _error("INVALID_ARGUMENT", "Informe índices distintos.")
+        expected[index] = _hash(member["sha256"])
+    output = _output_directory(root, scope, output_dir)
+    raw = _small(output / "inspection.json", 65536)
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != _hash(expected_inspection_sha256):
+        _error("VERSION_CONFLICT", "O resultado da inspeção mudou.")
+    summary = _summary(raw)
+    rows = {row["index"]: row for row in _read_members_file(output / "members.jsonl", summary, 0, 0, selected=expected)}
+    items = []
+    for index, expected_hash in expected.items():
+        row = rows.get(index, {})
+        observed = row.get("sha256")
+        status = ("not_found" if not row else "not_regular" if row["kind"] != "file" else
+                  "matched" if expected_hash == observed else "mismatch")
+        items.append({"index": index, "path": row.get("path"), "bytes": row.get("bytes"),
+                      "sha256": observed, "status": status})
+    return {"inspection_sha256": sha, "archive_sha256": summary["archive_sha256"],
+            "items": items, "archive_reread": False}
 
 
 def read_archive_member(root, scope, parts, archive_sha256, archive_bytes, format,

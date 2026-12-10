@@ -498,10 +498,11 @@ class OMM:
         with self.operation_lock():
             return storage_report(self.root, scope)
 
-    def list_artifacts(self, scope: str, cursor: str | None = None, limit: int = 50) -> dict:
+    def list_artifacts(self, scope: str, cursor: str | None = None, limit: int = 50, *,
+                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None) -> dict:
         from .artifact_inventory import list_artifacts
         with self.operation_lock():
-            return list_artifacts(self.root, scope, cursor, limit)
+            return list_artifacts(self.root, scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes)
 
     def inspect_artifact_archive(self, scope: str, parts: list[dict], archive_sha256: str,
                                  archive_bytes: int, format: str = "tar.gz") -> dict:
