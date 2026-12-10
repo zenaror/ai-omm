@@ -7,6 +7,9 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Handoffs podem ser consultados por campo e SHA, e atualizados parcialmente sem reenviar o estado completo.
+- Ferramentas locais enviam e recuperam artefatos por MCP e comparam registros JSONL por ID, retornando recibos curtos sem transcrever arquivos no contexto da IA.
+
 - A OMM confere pacotes ZIP e compara os hashes de vários membros de uma vez.
   A lista de artefatos pode ser filtrada por tamanho ou SHA.
 - A administração pode qualificar e retirar caches legados que bloqueiam o
