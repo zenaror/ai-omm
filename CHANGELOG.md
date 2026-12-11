@@ -44,6 +44,11 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Consertado
 
+- Pedidos incompletos de inspeção são recusados antes de criar um registro.
+  O backup pode preservar registros antigos rejeitados por campos obrigatórios
+  ausentes, sem apagar seu histórico, quando não houve alteração de arquivos.
+  Pedidos com campos extras ou estruturas desconhecidas continuam bloqueados.
+
 - A quarentena de cache legado aceita variações nos campos auxiliares dos
   registros de verificação. A OMM continua conferindo a identidade e os
   recibos da curadoria antes de qualquer retirada.
@@ -154,3 +159,4 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
   os processos que acessam esses dados; versões antigas não consolidam suas revisões.
 - A documentação de entrada e a organização do repositório explicam melhor por
   onde começar e como desenvolver a aplicação.
+

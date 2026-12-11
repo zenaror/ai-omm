@@ -14,6 +14,8 @@ import stat
 import subprocess
 import tempfile
 
+from .errors import OMMError
+
 
 STAGE_PREFIXES = (".omm-large-curation-", ".omm-copy-retire-", ".omm-copy-retirement-", ".omm-text-retirement-")
 STATE_KEYS = {
@@ -116,6 +118,46 @@ def _check_job_files(root, folder):
     return accepted
 
 
+def _inert_rejected_inspection(folder, state, payload, error):
+    """Preserve one legacy admission failure, never treat its input as usable.
+
+    The old entry point persisted incomplete part dictionaries before the
+    worker rejected them. Only missing required fields are admitted here;
+    unknown fields and malformed present values stay blocked. Reproduce the
+    pre-I/O rejection and require no output, worker or transaction. The caller
+    has already checked the unchanged input and state identities.
+    """
+    from . import artifact_inventory as inventory, maintenance as mt
+    from .locking import data_lock_held
+    from .redaction import find_credentials
+
+    message = "Cada parte precisa de path, sha256 e, opcionalmente, descriptor_sha256."
+    if error.code != "INVALID_ARGUMENT" or error.message != message:
+        return False
+    expected_error = {"type": "OMMError", "message": message, "blockers": [],
+                      "blockers_count": 0, "write_outcome": "cleanup_not_started"}
+    prefix = f"sources/{state['scope']}/artifacts/"
+    for part in payload["parts"]:
+        if not isinstance(part, dict) or set(part) - {"path", "sha256", "descriptor_sha256"}:
+            return False
+        if "path" in part:
+            path = part["path"]
+            if (not isinstance(path, str) or not path.startswith(prefix)
+                    or not inventory._CARD.fullmatch(path[len(prefix):])):
+                return False
+        for key in ("sha256", "descriptor_sha256"):
+            if key in part and (not isinstance(part[key], str) or not mt.HASH.fullmatch(part[key])):
+                return False
+    return (set(state) == REQUIRED_STATE_KEYS | {"transaction_pending"}
+            and state["operation"] == "inspect" and state["mode"] == "inspect"
+            and state["status"] == "failed" and state["data_changes_possible"] is False
+            and state["transaction_pending"] is False and state["pause_requested"] is False
+            and state["progress"] == {} and state["results"] == {}
+            and state["error"] == expected_error and not (folder / "inspection").exists()
+            and not data_lock_held(mt._worker_lock(folder))
+            and not any(find_credentials(value) for part in payload["parts"] for value in part.values()))
+
+
 def _state_and_input(root, prefix):
     from . import maintenance as mt
     folder = root / prefix
@@ -181,7 +223,11 @@ def _state_and_input(root, prefix):
             from . import artifact_inventory as inventory
             if not isinstance(payload, dict) or set(payload) != {"scope", "parts", "archive_sha256", "archive_bytes", "format"} or payload["scope"] != scope:
                 _fail("entrada de inspeção inválida.")
-            inventory._request_bytes(scope, payload["parts"], payload["archive_sha256"], payload["archive_bytes"], payload["format"], inventory._limits(None))
+            try:
+                inventory._request_bytes(scope, payload["parts"], payload["archive_sha256"], payload["archive_bytes"], payload["format"], inventory._limits(None))
+            except OMMError as exc:
+                if not _inert_rejected_inspection(folder, state, payload, exc):
+                    raise
         else:
             keys = {"inspection_id", "inspection_input_sha256", "inspection_sha256", "member_index", "expected_sha256", "offset", "max_bytes"}
             if not isinstance(payload, dict) or set(payload) != keys:
