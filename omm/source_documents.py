@@ -203,19 +203,23 @@ def _read_source_batch(root: Path, requests: list[dict]) -> dict:
         raise ValueError("Peça de 1 a 8 trechos por lote.")
     normalized = []
     for item in requests:
-        if not isinstance(item, dict) or set(item) - {"path", "start_char", "max_chars", "expected_sha256"}:
-            raise ValueError("Use path, start_char, max_chars e, opcionalmente, expected_sha256.")
+        if not isinstance(item, dict) or set(item) - {"path", "start_char", "max_chars", "expected_sha256", "known_sha256", "metadata_only"}:
+            raise ValueError("Use path, start_char, max_chars, expected_sha256, known_sha256 ou metadata_only.")
         start, size = item.get("start_char", 0), item.get("max_chars", 8000)
         if type(start) is not int or start < 0 or type(size) is not int or not 1 <= size <= 32768:
             raise ValueError("Use start_char a partir de zero e max_chars entre 1 e 32768.")
-        expected = item.get("expected_sha256")
-        if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
-            raise ValueError("Informe um SHA-256 completo em expected_sha256.")
-        normalized.append((_managed_source_path(root, item.get("path")), start, size, expected))
-    if sum(item[2] for item in normalized) > 65536:
+        expected, known = item.get("expected_sha256"), item.get("known_sha256")
+        for digest in (expected, known):
+            if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+                raise ValueError("Informe um SHA-256 completo em expected_sha256 ou known_sha256.")
+        metadata_only = item.get("metadata_only", False)
+        if type(metadata_only) is not bool or (metadata_only and start != 0):
+            raise ValueError("metadata_only aceita true ou false e começa na posição zero.")
+        normalized.append((_managed_source_path(root, item.get("path")), start, size, expected, known, metadata_only))
+    if sum(item[2] for item in normalized if not item[5]) > 65536:
         raise ValueError("O lote aceita até 65536 caracteres solicitados no total.")
     cached, items = {}, []
-    for target, start, size, expected in normalized:
+    for target, start, size, expected, known, metadata_only in normalized:
         if target not in cached:
             with target.open("rb") as stream:
                 raw = stream.read(MAX_SOURCE_FILE_BYTES + 1)
@@ -231,12 +235,15 @@ def _read_source_batch(root: Path, requests: list[dict]) -> dict:
             raise OMMError("VERSION_CONFLICT", "A fonte mudou; o lote não foi devolvido.", "Releia os metadados e reinicie a recuperação dessa fonte.")
         if start > len(text):
             raise ValueError("start_char passa do fim da fonte.")
-        content = text[start:start + size]
-        end = start + len(content)
-        items.append({"source": target.relative_to(root.resolve()).as_posix(), "content": content,
-                      "start_char": start, "next_start_char": end if end < len(text) else None,
-                      "total_chars": len(text), "total_bytes": byte_count, "sha256": digest,
-                      "origin": "canonical", "currentness": "not_verified"})
+        item = {"source": target.relative_to(root.resolve()).as_posix(), "total_chars": len(text),
+                "total_bytes": byte_count, "sha256": digest, "origin": "canonical", "currentness": "not_verified"}
+        if known is not None or metadata_only:
+            item["not_modified"] = known == digest
+        if not metadata_only and known != digest:
+            content = text[start:start + size]
+            end = start + len(content)
+            item.update(content=content, start_char=start, next_start_char=end if end < len(text) else None)
+        items.append(item)
     return {"items": items, "count": len(items)}
 
 

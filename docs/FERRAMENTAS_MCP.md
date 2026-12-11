@@ -936,3 +936,56 @@ divergência, 1 com divergência, 2 erro/operação não confirmada.
 Isto não substitui a escolha dos casos, os testes de execução, a validação
 de hardware nem a revisão independente; preserve os arquivos de origem,
 revisões e condições do ensaio.
+
+### Revalidar leituras e conferir uso
+
+Em `read_source_batch` e `read_agent_documents`, envie `known_sha256` quando
+o cliente já tem aquela versão. Se o SHA conferir, `not_modified` vem como
+`true` e o corpo é omitido. Use `metadata_only` para obter SHA e tamanho sem
+receber conteúdo e `expected_sha256` para rejeitar uma versão divergente
+durante a paginação. Para papéis e skills, informe `kind` (`role` ou `skill`)
+e `name`. Em skills, o padrão inclui a herança e o SHA cobre o texto
+renderizado inteiro, incluindo as bases.
+
+`list_artifacts(compact=true)` preserva caminhos, hashes, tamanhos e estados,
+incluindo descritores inválidos nas mesmas condições da listagem completa.
+`admin_list_sources(summary_only=true)` conta arquivos e bytes por classe
+sem ler o conteúdo. A contagem de blobs no inventário vivo mede arquivos,
+sem verificar seu conteúdo ou inferir duplicação entre escopos. Use o
+diagnóstico de integridade para conferir dados inválidos.
+
+`usage_report` aceita `start_day` e `end_day` inclusivos em UTC, no formato
+`AAAA-MM-DD`, `tool_names` e `top`. Origem das chamadas fica como desconhecida
+quando o transporte não permite distinguir automação e modelo. Nenhum
+contador é uma medida de franquia. Em `storage_report`, os blocos são
+deduplicados dentro de cada classe de memória. Use o total geral para somar
+alocação sem duplicar hardlinks que cruzam classes. Índices derivados,
+backup e histórico Git ficam fora da medição.
+
+### Pacotes de evidências
+
+`preflight_artifacts` recebe até 32 pares de SHA-256 e tamanho no mesmo
+escopo. O padrão confere até 32 MiB de bytes no servidor. Use `verify=false`
+para obter apenas presença não verificada. `link_artifact` verifica os bytes
+e cria ou reutiliza uma descrição de recuperação quando o objeto já existe,
+sem reenviar o binário.
+
+No computador que guarda os originais, com o token no ambiente:
+
+```sh
+python -m omm.local_tools package-upload --mcp-url "$OMM_URL" --scope demo --label qa-v2 imagem.png relatorio.bin
+python -m omm.local_tools package-download --mcp-url "$OMM_URL" --scope demo --sha256 SHA_DO_MANIFESTO --destination recuperado
+```
+
+O cliente divide os arquivos em partes de 4 MiB, mantém a ordem de cada
+arquivo e manda apenas partes ausentes. O manifesto Markdown usa os mesmos
+descritores que o inventário e fica pesquisável no escopo. A retomada
+reaproveita o armazenamento após interrupção e a recuperação só aceita
+arquivos existentes quando os bytes conferem. São até 64 arquivos com nomes
+simples distintos e até 512 partes. Um ZIP ou arquivo assinado pode ser
+guardado como membro opaco, byte a byte. O cliente não extrai nem normaliza
+arquivos, não conserva permissões ou datas dos membros e não elimina partes
+automaticamente. A preservação de metadados de um pacote existente exige
+guardar o próprio pacote. O recibo separa bytes enviados e reutilizados
+entre objetos distintos. Contagem de bytes de payload não mede Base64,
+rede, tokens ou espaço liberado.

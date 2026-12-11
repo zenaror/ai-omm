@@ -110,11 +110,14 @@ def delete_memory(omm, record_id, expected_sha256):
         return {"id": record_id, "deleted": True, "git_history_changed": False}
 
 
-def list_sources(omm, scope, cursor, limit):
+def list_sources(omm, scope, cursor, limit, *, summary_only=False):
     with omm.operation_lock():
         root = _safe(omm.root, "sources")
         scopes = None if scope is None else set(omm.project_catalog().family(scope))
         items = []
+        classes = {}
+        if summary_only and cursor is not None:
+            raise ValueError("O resumo não usa cursor.")
         for parent, dirs, files in os.walk(root, followlinks=False):
             p = Path(parent)
             dirs[:] = [d for d in dirs if not d.startswith(".") and not (p / d).is_symlink()]
@@ -125,8 +128,23 @@ def list_sources(omm, scope, cursor, limit):
                 rel = path.relative_to(root)
                 actual = rel.parts[0] if len(rel.parts) > 1 else "global"
                 if scopes is None or actual in scopes:
-                    items.append({"path": path.relative_to(omm.root).as_posix(), "scope": actual,
-                                  "bytes": path.stat().st_size})
+                    size = path.stat().st_size
+                    if not summary_only:
+                        items.append({"path": path.relative_to(omm.root).as_posix(), "scope": actual, "bytes": size})
+                        continue
+                    kind = ("artifact_description" if name.endswith(".artifact.md")
+                            else "image_description" if name.endswith(".image-evidence.md")
+                            else "blob" if path.suffix == ".blob"
+                            else "markdown" if path.suffix.lower() == ".md"
+                            else "other")
+                    item = classes.setdefault(kind, {"kind": kind, "files": 0, "logical_bytes": 0})
+                    item["files"] += 1
+                    item["logical_bytes"] += size
+        if summary_only:
+            return {"scope": scope, "classes": sorted(classes.values(), key=lambda item: item["kind"]),
+                    "files": sum(item["files"] for item in classes.values()),
+                    "listing_consistency": "live", "payloads_read": False,
+                    "descriptor_integrity_checked": False}
         return _page(items, "path", cursor, limit)
 
 

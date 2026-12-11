@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 import inspect
 import hashlib
@@ -191,11 +191,43 @@ class UsageRecorder:
             return_annotation=annotations.get("return", signature.return_annotation))
         return measured
 
-    def report(self, days: int = 7, scope: str | None = None) -> dict:
+    def report(self, days: int = 7, scope: str | None = None, *,
+               start_day: str | None = None, end_day: str | None = None,
+               tool_names: list[str] | None = None, top: int = 50) -> dict:
         if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= self.retention_days:
             raise ValueError(f"Escolha de 1 a {self.retention_days} dias.")
+        if type(top) is not int or not 1 <= top <= 100:
+            raise ValueError("Peça de 1 a 100 grupos.")
+        if tool_names is not None and (not 1 <= len(tool_names) <= 20 or any(
+                not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_]{1,80}", name) for name in tool_names)):
+            raise ValueError("Informe até 20 nomes de ferramentas MCP.")
+        today = datetime.now(timezone.utc).date()
+        cutoff = today - timedelta(days=days - 1)
+        if start_day is not None or end_day is not None:
+            try:
+                if not all(isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+                           for day in (start_day, end_day)):
+                    raise ValueError
+                cutoff, end = date.fromisoformat(start_day), date.fromisoformat(end_day)
+                if end < cutoff or end > today or (end - cutoff).days >= self.retention_days:
+                    raise ValueError
+            except ValueError as exc:
+                raise ValueError("Informe uma janela UTC válida dentro do limite de dias.") from exc
+        else:
+            end = today
+        filters = "day BETWEEN ? AND ?"
+        params = [cutoff.isoformat(), end.isoformat()]
+        if scope is not None:
+            if self._scope({"scope": scope}) != scope:
+                raise ValueError("Informe um escopo simples de projeto.")
+            filters += " AND scope=?"
+            params.append(scope)
+        if tool_names:
+            filters += " AND tool IN (" + ",".join("?" for _ in tool_names) + ")"
+            params.extend(tool_names)
         result = {"enabled": self.enabled, "days": days, "retention_days": self.retention_days,
-                  "timezone": "UTC", "transport": "MCP", "write_failures_since_start": self.write_failures,
+                  "timezone": "UTC", "transport": "MCP", "start_day": cutoff.isoformat(), "end_day": end.isoformat(),
+                  "origin_attribution": "unknown", "write_failures_since_start": self.write_failures,
                   "measurement": "Caracteres JSON e tempo interno; não mede pixels/imagens, tokens cobrados, cache, rede ou descrições das ferramentas.",
                   "rows": [], "error_rows": [], "latency_rows": [],
                   "latency_bounds_ms": [*BOUNDS_MS, None],
@@ -205,37 +237,28 @@ class UsageRecorder:
                   "error_measurement": "Categorias de falhas desde esta versão; falhas antigas não têm categoria. Sem mensagens de erro ou conteúdo das chamadas."}
         if not self.enabled or not self.path.exists():
             return result
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date().isoformat()
-        sql = "SELECT tool,scope,SUM(calls),SUM(failures),SUM(input_chars),SUM(output_chars),SUM(total_ms),MAX(max_ms) FROM usage_daily WHERE day>=?"
-        params = [cutoff]
-        if scope is not None:
-            if self._scope({"scope": scope}) != scope:
-                raise ValueError("Informe um escopo simples de projeto.")
-            sql += " AND scope=?"
-            params.append(scope)
+        sql = "SELECT tool,scope,SUM(calls),SUM(failures),SUM(input_chars),SUM(output_chars),SUM(total_ms),MAX(max_ms) FROM usage_daily WHERE " + filters
         sql += " GROUP BY tool,scope ORDER BY SUM(input_chars)+SUM(output_chars) DESC,scope,tool"
         with closing(self._connect()) as db:
             rows = list(db.execute(sql, params))
             result["group_count"] = len(rows)
-            result["truncated"] = len(rows) > 50
+            result["truncated"] = len(rows) > top
             result["totals"] = {"calls": sum(row[2] for row in rows),
                 "failures": sum(row[3] for row in rows), "input_chars": sum(row[4] for row in rows),
                 "output_chars": sum(row[5] for row in rows)}
-            for row in rows[:50]:
+            for row in rows[:top]:
                 tool, project, calls, failures, inputs, outputs, total_ms, max_ms = row
                 result["rows"].append({"tool": tool, "scope": project,
                     "calls": calls, "failures": failures, "input_chars": inputs, "output_chars": outputs,
                     "mean_ms": round(total_ms / calls, 2), "max_ms": round(max_ms, 2)})
-            latency_sql = "SELECT tool,scope,bucket,SUM(calls) FROM usage_latency_daily WHERE day>=?"
-            if scope is not None:
-                latency_sql += " AND scope=?"
+            latency_sql = "SELECT tool,scope,bucket,SUM(calls) FROM usage_latency_daily WHERE " + filters
             latency = {}
             for tool, project, bucket, count in db.execute(latency_sql + " GROUP BY tool,scope,bucket", params):
                 latency.setdefault((tool, project), [0] * (len(BOUNDS_MS) + 1))[bucket] += count
             groups = sorted(latency.items(), key=lambda item: (-sum(item[1]), item[0]))
-            result["latency_truncated"] = len(groups) > 50
+            result["latency_truncated"] = len(groups) > top
             result["latency_rows"] = [dict(tool=key[0], scope=key[1], **distribution(counts))
-                                      for key, counts in groups[:50]]
+                                      for key, counts in groups[:top]]
             # Include omitted groups in project totals and latency ranking.
             projects = {}
             for row in rows:
@@ -243,34 +266,28 @@ class UsageRecorder:
                     "input_chars": 0, "output_chars": 0, "total_ms": 0})
                 for key, value in zip(("calls", "failures", "input_chars", "output_chars", "total_ms"), row[2:7]):
                     project[key] += value
-            result["projects"] = sorted(projects.values(), key=lambda p: p["input_chars"] + p["output_chars"], reverse=True)[:50]
-            result["projects_truncated"] = len(projects) > 50
+            result["projects"] = sorted(projects.values(), key=lambda p: p["input_chars"] + p["output_chars"], reverse=True)[:top]
+            result["projects_truncated"] = len(projects) > top
             result["slowest_rows"] = [{"tool": row[0], "scope": row[1], "calls": row[2],
                 "total_ms": round(row[6], 2), "mean_ms": round(row[6] / row[2], 2), "max_ms": round(row[7], 2)}
                 for row in sorted(rows, key=lambda r: r[6], reverse=True)[:10]]
-            daily_sql = "SELECT day,SUM(calls),SUM(failures),SUM(input_chars),SUM(output_chars),SUM(total_ms) FROM usage_daily WHERE day>=?"
-            if scope is not None:
-                daily_sql += " AND scope=?"
+            daily_sql = "SELECT day,SUM(calls),SUM(failures),SUM(input_chars),SUM(output_chars),SUM(total_ms) FROM usage_daily WHERE " + filters
             result["daily"] = [{"day": day, "calls": calls, "failures": failures,
                 "input_chars": inputs, "output_chars": outputs, "total_ms": round(elapsed, 2)}
                 for day, calls, failures, inputs, outputs, elapsed in db.execute(daily_sql + " GROUP BY day ORDER BY day", params)]
-            error_sql = "SELECT tool,scope,error_code,SUM(failures) FROM usage_errors_daily WHERE day>=?"
-            if scope is not None:
-                error_sql += " AND scope=?"
+            error_sql = "SELECT tool,scope,error_code,SUM(failures) FROM usage_errors_daily WHERE " + filters
             errors = list(db.execute(error_sql + " GROUP BY tool,scope,error_code ORDER BY SUM(failures) DESC,scope,tool,error_code", params))
             result["error_group_count"] = len(errors)
-            result["errors_truncated"] = len(errors) > 50
+            result["errors_truncated"] = len(errors) > top
             result["classified_failures"] = sum(row[3] for row in errors)
             result["unclassified_failures"] = max(0, result["totals"]["failures"] - result["classified_failures"])
             result["error_rows"] = [{"tool": tool, "scope": project, "code": code, "failures": count}
-                                    for tool, project, code, count in errors[:50]]
-            source_sql = "SELECT tool,scope,error_code,path_key,path_kind,request_count,SUM(failures) FROM usage_source_failures_daily WHERE day>=? AND path_kind!='overflow'"
-            if scope is not None:
-                source_sql += " AND scope=?"
+                                    for tool, project, code, count in errors[:top]]
+            source_sql = "SELECT tool,scope,error_code,path_key,path_kind,request_count,SUM(failures) FROM usage_source_failures_daily WHERE " + filters + " AND path_kind!='overflow'"
             source_rows = list(db.execute(source_sql + " GROUP BY tool,scope,error_code,path_key,path_kind,request_count ORDER BY SUM(failures) DESC,path_key LIMIT 21", params))
             result["source_errors_truncated"] = len(source_rows) > 20
             result["source_error_rows"] = [dict(tool=t, scope=s, code=c, path_key=k, path_kind=kind, request_count=n, failures=f)
                                             for t,s,c,k,kind,n,f in source_rows[:20]]
             # Overflow cannot be assigned to a project reliably; label it globally.
-            result["source_errors_overflow"] = db.execute("SELECT COALESCE(SUM(failures),0) FROM usage_source_failures_daily WHERE day>=? AND path_kind='overflow'", (cutoff,)).fetchone()[0]
+            result["source_errors_overflow"] = db.execute("SELECT COALESCE(SUM(failures),0) FROM usage_source_failures_daily WHERE day BETWEEN ? AND ? AND path_kind='overflow'", params[:2]).fetchone()[0]
         return result

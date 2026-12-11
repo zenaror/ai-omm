@@ -143,7 +143,12 @@ async def remote(args):
                 if args.command == "artifact-upload":
                     raw = read_bounded(args.file, MAX_BYTES)
                     return await upload(session, args.scope, raw, args.title, args.description, args.origin)
-                return await download(session, args.path, args.sha256, args.destination)
+                if args.command == "artifact-download":
+                    return await download(session, args.path, args.sha256, args.destination)
+                from .package_tools import publish_package, recover_package
+                if args.command == "package-upload":
+                    return await publish_package(session, args.scope, args.label, args.files)
+                return await recover_package(session, args.scope, args.sha256, args.destination)
 
 
 def _unique_pairs(pairs):
@@ -234,6 +239,17 @@ def parser():
             command.add_argument("--path", required=True)
             command.add_argument("--sha256", required=True)
             command.add_argument("--destination", type=Path, required=True)
+    for name in ("package-upload", "package-download"):
+        command = sub.add_parser(name)
+        command.add_argument("--mcp-url", required=True)
+        command.add_argument("--token-env", default="OMM_MCP_TOKEN")
+        command.add_argument("--scope", required=True)
+        if name == "package-upload":
+            command.add_argument("--label", required=True)
+            command.add_argument("files", nargs="+", type=Path)
+        else:
+            command.add_argument("--sha256", required=True)
+            command.add_argument("--destination", type=Path, required=True)
     compare = sub.add_parser("compare-jsonl")
     compare.add_argument("--left", type=Path, required=True)
     compare.add_argument("--right", type=Path, required=True)
@@ -255,7 +271,8 @@ def main(argv=None):
                 publish_new(args.report, (canonical({"receipt": receipt, "differences": differences}) + "\n").encode())
             code = 0 if receipt["equivalent"] else 1
         else:
-            receipt = asyncio.run(asyncio.wait_for(remote(args), timeout=180))
+            timeout = 3600 if args.command.startswith("package-") else 180
+            receipt = asyncio.run(asyncio.wait_for(remote(args), timeout=timeout))
             code = 0
         print(canonical(receipt))
         return code

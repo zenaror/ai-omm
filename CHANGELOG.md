@@ -7,6 +7,12 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Pacotes de evidências agora reaproveitam partes que a OMM já guarda. O
+  manifesto permite recuperar os arquivos e conferir seus hashes.
+- Fontes, papéis e habilidades podem responder só com a versão conhecida,
+  sem repetir o conteúdo. O diagnóstico filtra as métricas por período e
+  ferramenta, e separa o espaço ocupado por tipos de memória.
+
 - Handoffs podem ser consultados por campo e SHA, e atualizados parcialmente sem reenviar o estado completo.
 - Ferramentas locais enviam e recuperam artefatos por MCP e comparam registros JSONL por ID, retornando recibos curtos sem transcrever arquivos no contexto da IA.
 
@@ -37,6 +43,9 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
   explícita da medição, e sugere compactação quando há bastante espaço interno livre.
 
 ### Consertado
+
+- Consultas repetidas de handoff reaproveitam o estado corrente enquanto o
+  histórico permanece igual, reduzindo o tempo de leitura em históricos longos.
 
 - A leitura de anotações pelo MCP agora informa ao cliente quais campos a
   resposta contém. Clientes que leem JSON em texto continuam recebendo

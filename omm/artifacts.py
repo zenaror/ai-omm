@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 
 from .errors import OMMError
 from .image_evidence import _atomic_create, safe_path, scope_name
@@ -97,9 +98,17 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
         raise ValueError("O arquivo precisa estar em base64 válido.") from exc
     if not 1 <= len(raw) <= MAX_BYTES or hashlib.sha256(raw).hexdigest() != sha256:
         raise ValueError("Os bytes recebidos não conferem com o tamanho ou SHA informado.")
-    card = {"version": 1, "metadata": meta,
-            "artifact": {"sha256": sha256, "bytes": len(raw), "filename": sha256 + ".blob"},
+    return _publish_artifact(root, scope, raw, sha256, meta)
+
+
+def _artifact_card(meta, sha256, size):
+    return {"version": 1, "metadata": meta,
+            "artifact": {"sha256": sha256, "bytes": size, "filename": sha256 + ".blob"},
             "recorded_at": datetime.now(timezone.utc).isoformat()}
+
+
+def _publish_artifact(root, scope, raw, sha256, meta):
+    card = _artifact_card(meta, sha256, len(raw))
     relative = f"sources/{scope}/artifacts/{_core_id(card)}{CARD_SUFFIX}"
     target = safe_path(root, relative)
     blob = safe_path(root, f"sources/{scope}/artifacts/{sha256}.blob")
@@ -142,6 +151,66 @@ def upload_artifact(root, scope, content_base64, sha256, title, description, ori
             blob.unlink(missing_ok=True)
         raise
     return {"status": "imported", "path": relative, "sha256": sha256, "bytes": len(raw)}
+
+
+def _existing_blob(root, scope, sha, size, verify):
+    relative = f"sources/{scope}/artifacts/{sha}.blob"
+    blob = safe_path(root, relative)
+    if blob != root.resolve() / relative:
+        return "absent", None
+    try:
+        fd = os.open(blob, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "absent", None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
+            return "invalid", None
+        if not verify:
+            return "present_unverified", None
+        raw = stream.read(size + 1)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+            return "invalid", None
+        return "verified", raw
+
+
+def preflight_artifacts(root, scope, objects, verify=True):
+    scope_name(scope)
+    if not isinstance(objects, list) or not 1 <= len(objects) <= 32:
+        raise ValueError("Informe de 1 a 32 objetos.")
+    if any(not isinstance(item, dict) or set(item) != {"sha256", "bytes"}
+           or not isinstance(item["sha256"], str) or not _HASH.fullmatch(item["sha256"])
+           or type(item["bytes"]) is not int or not 1 <= item["bytes"] <= MAX_BYTES
+           for item in objects):
+        raise ValueError("Cada objeto exige bytes e SHA-256 válidos.")
+    if verify and sum(item["bytes"] for item in objects) > 32 * 1024 * 1024:
+        raise ValueError("Verifique no máximo 32 MiB em uma chamada.")
+    from .projects import ProjectCatalog
+    with data_lock(Path(root)):
+        if ProjectCatalog(root).write_scope(scope) != scope:
+            raise ValueError("Use o nome canônico do projeto para conferir objetos.")
+        items = []
+        for item in objects:
+            try:
+                status, _ = _existing_blob(root, scope, item["sha256"], item["bytes"], verify)
+            except (OSError, ValueError):
+                status = "invalid"
+            items.append({**item, "status": status})
+        return {"scope": scope, "items": items, "count": len(items)}
+
+
+def link_artifact(root, scope, sha256, size, title, description, origin):
+    scope_name(scope)
+    meta = _metadata(title, description, origin)
+    if not isinstance(sha256, str) or not _HASH.fullmatch(sha256) or type(size) is not int or not 1 <= size <= MAX_BYTES:
+        raise ValueError("Informe bytes e SHA-256 válidos.")
+    with data_lock(Path(root)):
+        status, raw = _existing_blob(root, scope, sha256, size, True)
+        if status == "absent":
+            raise FileNotFoundError("Objeto não encontrado no escopo.")
+        if status != "verified":
+            raise ValueError("Objeto não confere; nada foi escrito.")
+        return _publish_artifact(root, scope, raw, sha256, meta)
 
 
 def read_artifact(root, path, expected_sha256, offset=0, max_bytes=65536):

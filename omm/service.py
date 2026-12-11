@@ -76,6 +76,7 @@ class OMM:
     def project_catalog(self) -> ProjectCatalog:
         return ProjectCatalog(self.root)
 
+    @timed_phase("handoff_read_state")
     def project_state(self, scope: str | None, workstream_id: str | None = None) -> dict:
         if scope is None:
             return self.store.read_state(workstream_id, scope)
@@ -493,16 +494,25 @@ class OMM:
                 self._index_schema_valid = False
             return result
 
+    def link_artifact(self, scope: str, sha256: str, size: int,
+                      title: str, description: str, origin: str) -> dict:
+        with self.operation_lock():
+            scope = self.project_catalog().write_scope(scope)
+            result = artifacts.link_artifact(self.root, scope, sha256, size, title, description, origin)
+            if result["status"] == "imported":
+                self._index_schema_valid = False
+            return result
+
     def storage_report(self, scope: str | None = None) -> dict:
         from .artifact_inventory import storage_report
         with self.operation_lock():
             return storage_report(self.root, scope)
 
     def list_artifacts(self, scope: str, cursor: str | None = None, limit: int = 50, *,
-                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None) -> dict:
+                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None, compact: bool = False) -> dict:
         from .artifact_inventory import list_artifacts
         with self.operation_lock():
-            return list_artifacts(self.root, scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes)
+            return list_artifacts(self.root, scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes, compact=compact)
 
     def inspect_artifact_archive(self, scope: str, parts: list[dict], archive_sha256: str,
                                  archive_bytes: int, format: str = "tar.gz") -> dict:
