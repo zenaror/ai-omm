@@ -277,7 +277,8 @@ class MaintenanceBackupTests(unittest.TestCase):
                           "generated_script_sha256": {batch["name"]: batch["script_sha256"]},
                           "records": [{"archive_bytes": archive["bytes"], "archive_sha256": archive["sha256"],
                                        "declared_members_verified": 2, "parts_verified": 1,
-                                       "recipe_bytes": 16, "recipe_sha256": recipe, "new_ledger": {},
+                                       "recipe_bytes": 16, "recipe_sha256": recipe,
+                                       "new_ledger": ["fixture-ledger"], "producer_extra": "older exporter",
                                        "verified_utc": "2026-12-08T12:00:00Z"}]}).encode()
         omm = OMM(self.root)
         name = ".omm-ledger-repair-0123456789abcdef"
@@ -286,6 +287,29 @@ class MaintenanceBackupTests(unittest.TestCase):
         state_path = source / "state.json"
         state_path.write_bytes(raw)
         digest = engine.digest(raw)
+        variants = (
+            ({"recipe_sha256": self.identity}, "verification_record_mismatch"),
+            ({"archive_bytes": archive["bytes"] + 1}, "verification_record_mismatch"),
+            ({"recipe_bytes": "16"}, "verification_record_shape"),
+        )
+        for fields, reason in variants:
+            with self.subTest(reason=reason, fields=fields):
+                changed = json.loads(raw)
+                changed["records"][0].update(fields)
+                state_path.write_text(json.dumps(changed))
+                row = legacy_cache.list_residues(omm, self.scope, limit=1)["items"][0]
+                self.assertEqual(row["diagnostic"], reason)
+                self.assertFalse(row["eligible"])
+                with self.assertRaises(ValueError):
+                    legacy_cache.quarantine(omm, self.scope, name, job_id)
+                self.assertFalse(destination.exists())
+        missing = json.loads(raw)
+        del missing["records"][0]["recipe_sha256"]
+        state_path.write_text(json.dumps(missing))
+        with self.assertRaises(ValueError):
+            legacy_cache.quarantine(omm, self.scope, name, job_id)
+        state_path.write_bytes(raw)
+
         with self.assertRaisesRegex(BackupError, "formato ainda não aceito"):
             _validate_sources(self.root)
         report = administration.integrity(omm, limit=1)

@@ -44,6 +44,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Consertado
 
+- A quarentena de cache legado aceita variações nos campos auxiliares dos
+  registros de verificação. A OMM continua conferindo a identidade e os
+  recibos da curadoria antes de qualquer retirada.
+
 - Quando a quarentena recusa um cache legado, o inventário mostra a
   categoria da recusa sem revelar o conteúdo do arquivo.
 

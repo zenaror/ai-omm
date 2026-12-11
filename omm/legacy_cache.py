@@ -89,16 +89,16 @@ def _archive_map(raw):
         archives[key] = (record["bytes"], record["script"], record["recipe_bytes"], record["recipe_sha256"])
 
     checked = set()
+    required = {"archive_bytes", "archive_sha256", "recipe_bytes", "recipe_sha256"}
     for record in records:
+        # Only the fields that bind a record to its declared archive and recipe
+        # participate in qualification. Preserve auxiliary fields byte for byte.
         if (not isinstance(record, dict)
-                or set(record) != {"archive_bytes", "archive_sha256", "declared_members_verified", "new_ledger",
-                                   "parts_verified", "recipe_bytes", "recipe_sha256", "verified_utc"}
+                or not required <= record.keys()
                 or not engine.valid_hash(record["archive_sha256"])
                 or record["archive_sha256"] in checked
                 or type(record["archive_bytes"]) is not int or type(record["recipe_bytes"]) is not int
-                or type(record["declared_members_verified"]) is not int or record["declared_members_verified"] < 0
-                or type(record["parts_verified"]) is not int or record["parts_verified"] < 1
-                or not isinstance(record["new_ledger"], dict) or not isinstance(record["verified_utc"], str)):
+                or not engine.valid_hash(record["recipe_sha256"])):
             raise CacheValidationError("verification_record_shape", "Resultado de verificação legado inválido.")
         key = record["archive_sha256"]
         expected = archives.get(key)
