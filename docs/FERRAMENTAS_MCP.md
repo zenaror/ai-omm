@@ -683,6 +683,40 @@ Abre o bilhete completo do projeto ou da frente de trabalho e devolve seu SHA-25
 
 `workstream_id` é opcional. Quando informado, deve ser uma frente já criada. Use exatamente o mesmo escopo e a mesma frente ao gravar.
 
+### `get_handoff_page` e `patch_handoff`
+
+Para economizar contexto, leia apenas o campo necessário de um checkpoint:
+
+```json
+{"scope":"meu-projeto","field":"summary","max_chars":2000}
+```
+
+A resposta inclui o SHA de todo o estado, a revisão Git registrada, contagens
+de bloqueios, perguntas e ações, e a posição da próxima página. Para ler
+uma lista, use `field: "blockers"`, `"open_questions"` ou `"next_actions"`.
+As listas são texto JSON: reúna todas as páginas antes de interpretar a lista.
+Confira bloqueios e ações pertinentes antes de agir; um resumo não é autorização.
+Para continuar uma página, use `next_start_char` como `start_char` e
+o mesmo SHA em `expected_sha256`. Mudou o SHA? Releia o campo da nova versão.
+Use `field: "digest"` para consultar somente identidade, contagens e metadados.
+Se já tem o conteúdo da versão exata, `known_sha256` permite receber apenas
+a confirmação de que ela não mudou. `get_handoff` continua devolvendo o estado completo.
+
+Para alterar apenas uma parte do checkpoint, sem reenviar o resto:
+
+```json
+{"scope":"meu-projeto","expected_sha256":"SHA_COMPLETO_DO_HANDOFF","changes":{"next_actions":["Conferir os testes"]}}
+```
+
+`patch_handoff` exige o SHA atual e um checkpoint próprio já existente.
+Campos não informados são preservados. Cada lista informada substitui toda
+a lista correspondente: leia e mescle antes de modificar. Campos permitidos:
+`status`, `summary`, `blockers`, `open_questions`, `next_actions`,
+`repository`, `branch`, `git_revision` e `session_id`.
+Não use um SHA de outro escopo/frente. Um conflito não grava nada.
+O resultado informa o novo SHA e se houve mudança. Para criar um checkpoint
+ou tratar estado legado com campos adicionais, use o fluxo completo.
+
 ### `handoff`
 
 Deixe o bilhete de passagem: onde parou, bloqueios, perguntas e próximos passos.
@@ -851,3 +885,54 @@ Refaça o catálogo de busca a partir das memórias e documentos atuais.
 `source` diz de onde veio; `evidence` lista referências; `tags` facilita agrupar; `confidence` explica a confiança. `session_id` identifica a conversa e `workstream_id` liga a uma frente de trabalho já existente. Esses campos não substituem provas e não iniciam tarefas.
 
 Para instalar a conexão, veja [Ligar um assistente à OMM](USAR_MCP.md). Para orientar o uso no projeto, veja [Como fazer um agente usar a OMM](USAR_OMM_NOS_AGENTES.md). A referência dos nomes e parâmetros está em [`omm/mcp_server.py`](../omm/mcp_server.py).
+
+## Transferir e comparar arquivos no computador
+
+Quando a OMM estiver instalada no computador que contém os arquivos,
+use `python -m omm.local_tools`. Os comandos abaixo fazem o processamento
+por código; a IA recebe apenas o recibo JSON, não os bytes ou o log inteiro.
+Para transferir pela conexão remota, instale o extra MCP da OMM e configure
+`OMM_MCP_TOKEN` no ambiente por meio seguro. Não cole o token no chat.
+Use HTTPS para conexões fora de rede local confiável.
+
+```sh
+python -m omm.local_tools artifact-upload --mcp-url http://localhost:8000/mcp \
+  --scope meu-projeto --file evidencia.bin --title "Evidência" \
+  --description "Recorte de teste" --origin "Checkpoint local"
+```
+
+O limite de cada arquivo é o mesmo do servidor (8 MiB); para arquivos
+maiores, use partes e preserve o manifesto. Não transfira credenciais nem
+dados sem autorização. Guarde o caminho do descritor e o SHA retornados.
+
+```sh
+python -m omm.local_tools artifact-download --mcp-url http://localhost:8000/mcp \
+  --path sources/meu-projeto/artifacts/ID.artifact.md \
+  --sha256 SHA_COMPLETO_DOS_BYTES --destination recuperado.bin
+```
+
+A recuperação confere as páginas e o SHA integral antes de publicar o
+arquivo. O destino precisa ser novo. Se houver falha, não declare a
+transferência concluída; confira o recibo/armazenamento antes de repetir.
+O sistema de arquivos local precisa permitir publicação por link físico
+sem sobrescrever; caso contrário, a recuperação falha sem substituir dados.
+
+Para comparar resultados de testes já normalizados em JSONL (um objeto por
+linha, com ID único e estável):
+
+```sh
+python -m omm.local_tools compare-jsonl --left referencia.jsonl \
+  --right candidato.jsonl --id-field id --field resultado --report divergencias.json
+```
+
+A saída contém hashes dos dois arquivos, contagem de iguais, diferentes,
+ausentes e extras, e uma amostra curta de IDs. O relatório opcional preserva
+todos os IDs divergentes, sem sobrescrever arquivo existente. Sem `--field`,
+compara todos os campos. A comparação é exata, por ID, incluindo tipos e
+valores decimais; não presume tolerância nem compara ordem entre registros.
+IDs duplicados, campos ausentes na seleção e entradas vazias são erros.
+Use IDs que não exponham informações pessoais. Códigos de saída: 0 sem
+divergência, 1 com divergência, 2 erro/operação não confirmada.
+Isto não substitui a escolha dos casos, os testes de execução, a validação
+de hardware nem a revisão independente; preserve os arquivos de origem,
+revisões e condições do ensaio.
