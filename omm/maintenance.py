@@ -359,13 +359,10 @@ def prepare_curation(root, scope, plan_parts, encoding="json.gz"):
 
 
 def inspect_archive(root, scope, parts, archive_sha256, archive_bytes, format="tar.gz"):
-    from .artifact_inventory import ARCHIVE_FORMATS
-    scope_name(scope)
-    _hash(archive_sha256)
-    if type(archive_bytes) is not int or archive_bytes <= 0 or format not in ARCHIVE_FORMATS:
-        raise ValueError("Informe tamanho positivo e um dos formatos TAR, TAR.GZ, TAR.XZ ou ZIP.")
-    if not isinstance(parts, list) or not 1 <= len(parts) <= 100000 or len(_bytes(parts)) > MAX_PLAN_BYTES:
-        raise ValueError("Informe a lista ordenada de partes do pacote.")
+    from . import artifact_inventory as inventory
+    # Admission must use the worker's complete, read-only validation before
+    # persisting a job that the backup validator could never accept.
+    inventory._request_bytes(scope, parts, archive_sha256, archive_bytes, format, inventory._limits(None))
     payload = {"scope": scope, "parts": parts, "archive_sha256": archive_sha256,
                "archive_bytes": archive_bytes, "format": format}
     identity = _sha(_bytes(payload))

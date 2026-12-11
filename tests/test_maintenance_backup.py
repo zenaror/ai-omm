@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import io
 import json
 import os
@@ -17,6 +18,7 @@ from omm import backup_worker
 from omm import administration, backup_verify, legacy_cache
 from omm.backup_state import read_backup_state
 from omm.backup_worker import BackupError, _validate_sources, backup_once
+from omm.errors import OMMError
 from omm.maintenance_backup import validate_maintenance
 from omm.locking import data_lock
 from omm.restore import restore_on_start
@@ -91,6 +93,21 @@ class MaintenanceBackupTests(unittest.TestCase):
         self.assertEqual(mt.get_job(root, self.scope, job_id)["status"], "completed")
         return job_id
 
+    def rejected_inspection(self, parts=None, root=None):
+        # Reproduce the old admission path: it persisted a malformed request
+        # before the real worker rejected it, without opening an archive.
+        root = root or self.root
+        request = {"scope": self.scope,
+                   "parts": parts if parts is not None else [{"path": self.artifact["path"]}],
+                   "archive_sha256": self.artifact["sha256"],
+                   "archive_bytes": len(self.archive.getvalue()), "format": "tar"}
+        job_id = mt._create(root, self.scope, "inspect", request, mt._sha(mt._bytes(request)))
+        self.run_job(root, job_id, "inspect")
+        state = mt.get_job(root, self.scope, job_id)
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["error"]["write_outcome"], "cleanup_not_started")
+        return job_id
+
     def initialize_git(self):
         git(self.root, "init", "-b", "main")
         git(self.root, "config", "user.name", "Invented Test")
@@ -158,6 +175,114 @@ class MaintenanceBackupTests(unittest.TestCase):
         mt._atomic(folder / "result.json", value)
         with self.assertRaisesRegex(BackupError, "SHA"):
             _validate_sources(self.root)
+
+    def test_invalid_inspection_admission_does_not_create_a_job(self):
+        valid = {"path": self.artifact["path"], "sha256": self.artifact["sha256"]}
+        invalid = [[{"path": valid["path"]}], [{**valid, "unexpected": "invented"}],
+                   ["invented"], [{**valid, "sha256": "invalid"}],
+                   [{**valid, "path": "sources/other/artifacts/invalid.artifact.md"}]]
+        with patch("omm.maintenance._launch"):
+            for parts in invalid:
+                with self.subTest(parts=parts):
+                    with self.assertRaises(OMMError):
+                        mt.inspect_archive(self.root, self.scope, parts, self.artifact["sha256"],
+                                           len(self.archive.getvalue()), "tar")
+                    self.assertFalse(mt._folder(self.root, self.scope).exists())
+
+    def test_rejected_inspection_is_backed_up_without_changing_its_record(self):
+        self.initialize_git()
+        job_id = self.rejected_inspection()
+        folder = mt._folder(self.root, self.scope, job_id)
+        before = {name: (folder / name).read_bytes() for name in ("input.json", "state.json")}
+        self.assertFalse((folder / "inspection").exists())
+        _validate_sources(self.root)
+        backup_once(self.root, "origin", "main", True, "", "", "Invented", "test@example.invalid")
+        git(self.other, "pull", "--ff-only", "origin", "main")
+        restored = validate_maintenance(self.other)
+        prefix = folder.relative_to(self.root).as_posix()
+        self.assertEqual(restored["jobs"][prefix]["state"]["status"], "failed")
+        for name, raw in before.items():
+            self.assertEqual((folder / name).read_bytes(), raw)
+            self.assertEqual((self.other / prefix / name).read_bytes(), raw)
+        self.assertFalse((self.other / prefix / "inspection").exists())
+
+    def test_rejected_inspection_exemption_requires_an_inert_unchanged_job(self):
+        job_id = self.rejected_inspection()
+        folder = mt._folder(self.root, self.scope, job_id)
+        original = mt._state(folder)
+        _validate_sources(self.root)
+        changes = [{"input_sha256": "0" * 64}, {"operation": "curation"}, {"status": "completed"},
+                   {"data_changes_possible": True}, {"transaction_pending": True}, {"mode": "apply"},
+                   {"progress": {"event": "archive_verified"}}, {"results": {"invented": {}}},
+                   {"inspection": {}}, {"result_available": True}, {"pause_requested": True}]
+        for key, value in (("type", "ValueError"), ("message", "different failure"),
+                           ("write_outcome", "check_receipts"), ("blockers", ["invented"]),
+                           ("blockers_count", 1)):
+            changes.append({"error": {**original["error"], key: value}})
+        for change in changes:
+            with self.subTest(change=change):
+                mt._atomic(folder / "state.json", {**original, **change})
+                with self.assertRaises(BackupError):
+                    _validate_sources(self.root)
+        missing = {k: v for k, v in original.items() if k != "transaction_pending"}
+        mt._atomic(folder / "state.json", missing)
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        mt._atomic(folder / "state.json", original)
+        request = mt._json(folder / "input.json")
+        changed = copy.deepcopy(request)
+        changed["parts"][0]["sha256"] = self.artifact["sha256"]
+        mt._atomic(folder / "input.json", changed)
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        mt._atomic(folder / "input.json", request)
+        with data_lock(mt._worker_lock(folder)), self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        (folder / "inspection").mkdir()
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        (folder / "inspection").rmdir()
+        (folder / "unknown.json").write_text("{}")
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        (folder / "unknown.json").unlink()
+        _validate_sources(self.root)
+
+    def test_rejected_inspection_does_not_exempt_credential_like_input(self):
+        self.rejected_inspection(parts=[{"path": self.artifact["path"],
+                                         "extra": "github_pat_" + "invented" * 5}])
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
+
+    def test_rejected_inspection_does_not_exempt_unknown_or_nested_json_fields(self):
+        valid_path = self.artifact["path"]
+        cases = [{"path": valid_path, key: "invented_only_for_review"}
+                 for key in ("password", "passwd", "token", "secret", "api_key", "access-key")]
+        cases += [{"path": valid_path, "metadata": {"password": "invented_only_for_review"}},
+                  {"path": valid_path, "metadata": [{"api_key": "invented_only_for_review"}]},
+                  {"path": {"secret": "invented_only_for_review"}},
+                  {"path": valid_path, "descriptor_sha256": {"token": "invented_only_for_review"}},
+                  {"path": valid_path, "extra": "benign but unknown"},
+                  {"path": valid_path, "bytes": 123}, {"path": "invalid"},
+                  {"sha256": "invalid"}, {"descriptor_sha256": "invalid"}, "invented"]
+        for index, part in enumerate(cases):
+            with self.subTest(part=part):
+                root = self.base / f"rejected-json-{index}"
+                self.rejected_inspection(parts=[part], root=root)
+                with self.assertRaises(BackupError):
+                    _validate_sources(root)
+
+    def test_rejected_inspection_only_admits_missing_recognized_fields(self):
+        cases = [{}, {"path": self.artifact["path"]}, {"sha256": self.artifact["sha256"]},
+                 {"descriptor_sha256": "0" * 64}]
+        for index, part in enumerate(cases):
+            with self.subTest(part=part):
+                root = self.base / f"incomplete-json-{index}"
+                job_id = self.rejected_inspection(parts=[part], root=root)
+                folder = mt._folder(root, self.scope, job_id)
+                before = {name: (folder / name).read_bytes() for name in ("input.json", "state.json")}
+                _validate_sources(root)
+                self.assertEqual({name: (folder / name).read_bytes() for name in before}, before)
 
     def test_unknown_file_link_bad_identity_and_active_job_are_not_exempt(self):
         job_id = self.job()
