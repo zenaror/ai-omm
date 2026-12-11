@@ -206,3 +206,70 @@ class SelectiveMCPTests(unittest.IsolatedAsyncioTestCase):
                     result = await rpc("tools/call", name="read_agent_documents", arguments={"requests": [request]})
                     self.assertTrue(result["isError"])
                     self.assertIn("VERSION_CONFLICT", result["content"][0]["text"])
+
+                    description = tools["read_agent_documents"]["description"]
+                    for documented in ("8192", "4096", "next_start_char", "expected_sha256", "metadata_only"):
+                        self.assertIn(documented, description)
+
+                    role = root / "memory" / "roles" / "boundary.md"
+                    role.parent.mkdir(parents=True, exist_ok=True)
+                    body = "ç" * 8193
+                    role.write_text(body, encoding="utf-8")
+                    role_request = {"kind": "role", "name": "boundary", "max_chars": 8192}
+                    first = decoded(await rpc("tools/call", name="read_agent_documents",
+                                              arguments={"requests": [role_request]}))
+                    self.assertEqual(first["content"], body[:8192])
+                    self.assertEqual(first["total_chars"], 8193)
+                    self.assertEqual(first["next_start_char"], 8192)
+                    second_request = {**role_request, "start_char": first["next_start_char"],
+                                      "expected_sha256": first["sha256"]}
+                    second = decoded(await rpc("tools/call", name="read_agent_documents",
+                                               arguments={"requests": [second_request]}))
+                    self.assertEqual(second["content"], body[8192:])
+                    self.assertIsNone(second["next_start_char"])
+                    self.assertEqual(first["sha256"], second["sha256"])
+                    same = decoded(await rpc("tools/call", name="read_agent_documents",
+                                             arguments={"requests": [{**second_request,
+                                                                      "known_sha256": first["sha256"]}]}))
+                    self.assertTrue(same["not_modified"])
+                    self.assertNotIn("content", same)
+                    metadata = decoded(await rpc("tools/call", name="read_agent_documents",
+                                                 arguments={"requests": [{**role_request, "metadata_only": True}]}))
+                    self.assertNotIn("content", metadata)
+                    self.assertEqual(metadata["total_chars"], 8193)
+
+                    private = "private-input-must-not-appear"
+                    invalid = [
+                        ([], "1 a 8"),
+                        ([role_request] * 9, "1 a 8"),
+                        ([{**role_request, private: private}], "campo"),
+                        ([{**role_request, "kind": private}], "kind"),
+                        ([{**role_request, "max_chars": 8193}], "8192"),
+                        ([{**role_request, "max_chars": True}], "8192"),
+                        ([{**role_request, "max_chars": 1.5}], "8192"),
+                        ([{**role_request, "start_char": -1}], "start_char"),
+                        ([{**role_request, "start_char": 8194}], "start_char"),
+                        ([{**role_request, "expected_sha256": private}], "SHA"),
+                        ([{**role_request, "metadata_only": private}], "booleanas"),
+                    ]
+                    for requests, hint in invalid:
+                        with self.subTest(hint=hint, requests=requests):
+                            failed = await rpc("tools/call", name="read_agent_documents",
+                                               arguments={"requests": requests})
+                            self.assertTrue(failed["isError"])
+                            message = failed["content"][0]["text"]
+                            report = json.loads(message[message.index("{"):])["error"]
+                            self.assertEqual(report["code"], "INVALID_ARGUMENT")
+                            self.assertEqual(report["write_outcome"], "not_applied")
+                            self.assertFalse(report["retryable"])
+                            self.assertIn(hint, report["message"])
+                            self.assertTrue(report["recovery"])
+                            self.assertNotIn(private, message)
+                            self.assertNotIn(str(root), message)
+
+                    role.write_text(body + "changed", encoding="utf-8")
+                    conflict = await rpc("tools/call", name="read_agent_documents",
+                                         arguments={"requests": [{**second_request,
+                                                                  "known_sha256": first["sha256"]}]})
+                    self.assertTrue(conflict["isError"])
+                    self.assertIn("VERSION_CONFLICT", conflict["content"][0]["text"])

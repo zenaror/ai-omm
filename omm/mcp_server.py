@@ -702,28 +702,53 @@ def build_server(root: Path):
 
     @measured_tool()
     def read_agent_documents(requests: list[dict]) -> AgentDocuments:
-        """Lê até oito papéis ou skills por nome, com SHA, known_sha256 e páginas opcionais."""
+        """Lê de 1 a 8 papéis/skills. Cada request exige kind='role'|'skill' e name.
+
+        Opcionais: start_char inteiro >= 0 (padrão 0); max_chars inteiro de 1 a
+        8192 por documento (padrão 4096); metadata_only=false;
+        resolve_inheritance=true; known_sha256 e expected_sha256, com 64
+        caracteres hexadecimais minúsculos. Retome por next_start_char e
+        expected_sha256=sha256 recebido. known_sha256 igual omite o conteúdo;
+        metadata_only devolve só metadados. Use apenas esses campos.
+        """
         if not 1 <= len(requests) <= 8:
-            raise ValueError("Peça de 1 a 8 papéis ou skills.")
+            raise OMMError("INVALID_ARGUMENT", "requests deve conter de 1 a 8 consultas.",
+                           "Divida pedidos maiores em lotes de até 8; não envie uma lista vazia.")
         items = []
         with omm.operation_lock():
             for request in requests:
                 if set(request) - {"kind", "name", "resolve_inheritance", "known_sha256",
                                    "metadata_only", "start_char", "max_chars", "expected_sha256"}:
-                    raise ValueError("Campo de consulta desconhecido.")
+                    raise OMMError(
+                        "INVALID_ARGUMENT", "A consulta contém um campo não aceito.",
+                        "Use somente kind, name, resolve_inheritance, known_sha256, "
+                        "metadata_only, start_char, max_chars e expected_sha256.")
                 name, kind = request.get("name"), request.get("kind")
                 inherit, metadata = request.get("resolve_inheritance", True), request.get("metadata_only", False)
                 start, size = request.get("start_char", 0), request.get("max_chars", 4096)
                 known, expected = request.get("known_sha256"), request.get("expected_sha256")
-                if (not isinstance(name, str) or kind not in ("role", "skill")
-                        or type(inherit) is not bool or type(metadata) is not bool
-                        or type(start) is not int or start < 0 or type(size) is not int or not 1 <= size <= 8192
-                        or any(sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha))
-                               for sha in (known, expected))):
-                    raise ValueError("Informe tipo, nome, SHA e limites válidos.")
+                if not isinstance(name, str) or not name or kind not in ("role", "skill"):
+                    raise OMMError("INVALID_ARGUMENT", "Informe kind e name válidos.",
+                                   "Use kind='role' ou kind='skill' e o name retornado pelo catálogo.")
+                if type(inherit) is not bool or type(metadata) is not bool:
+                    raise OMMError("INVALID_ARGUMENT", "As opções de leitura precisam ser booleanas.",
+                                   "Use true ou false em resolve_inheritance e metadata_only.")
+                if type(start) is not int or start < 0:
+                    raise OMMError("INVALID_ARGUMENT", "start_char deve ser um inteiro maior ou igual a 0.",
+                                   "Comece em 0 ou use o next_start_char recebido na página anterior.")
+                if type(size) is not int or not 1 <= size <= 8192:
+                    raise OMMError("INVALID_ARGUMENT", "max_chars deve ser um inteiro de 1 a 8192.",
+                                   "Peça até 8192 caracteres por documento; o padrão é 4096. "
+                                   "Continue com next_start_char e use o sha256 recebido em expected_sha256.")
+                if any(sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha))
+                       for sha in (known, expected)):
+                    raise OMMError("INVALID_ARGUMENT", "O SHA informado tem formato inválido.",
+                                   "Use o sha256 recebido, com 64 caracteres hexadecimais minúsculos, "
+                                   "em known_sha256 ou expected_sha256; ou omita esses campos.")
                 body = role_body(name) if kind == "role" else skill_body(name, inherit)
                 if start > len(body):
-                    raise ValueError("start_char passa do fim do documento.")
+                    raise OMMError("INVALID_ARGUMENT", "start_char passa do fim do documento.",
+                                   "Confira total_chars ou reinicie em 0; next_start_char nulo encerra a leitura.")
                 digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
                 if expected is not None and expected != digest:
                     raise OMMError("VERSION_CONFLICT", "O documento mudou.", "Releia o SHA e reinicie a leitura.")
