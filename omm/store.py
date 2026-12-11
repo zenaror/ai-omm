@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
+from threading import Lock
 from typing import Iterable
 from datetime import datetime, timezone
 
@@ -27,6 +30,9 @@ class CanonicalStore:
         self.workstreams_path = self.memory / "workstreams.jsonl"
         self.proposals_path = self.memory / "proposals.jsonl"
         self.state_path = self.memory / "state.json"
+        self._handoff_lock = Lock()
+        self._handoff_signature: tuple[int, ...] | None = None
+        self._handoff_latest: dict[tuple[str | None, str | None], dict] = {}
 
     def initialize(self) -> None:
         (self.memory / "roles").mkdir(parents=True, exist_ok=True)
@@ -133,17 +139,7 @@ class CanonicalStore:
 
     def read_state(self, workstream_id: str | None = None, scope: str | None = None) -> dict:
         if (workstream_id or (scope and scope != "default")) and self.handoffs_path.exists():
-            latest = None
-            with self.handoffs_path.open(encoding="utf-8") as stream:
-                for line in stream:
-                    if not line.strip():
-                        continue
-                    item = json.loads(line)
-                    if workstream_id and item.get("workstream_id") != workstream_id:
-                        continue
-                    if scope is not None and item.get("scope", "default") != scope:
-                        continue
-                    latest = item
+            latest = self._read_latest_handoff(workstream_id or None, scope)
             if latest is not None:
                 return latest
         if scope and scope not in {"default", "global"}:
@@ -151,6 +147,51 @@ class CanonicalStore:
                     "blockers": [], "open_questions": [], "next_actions": [],
                     "updated_at": None, "updated_by": None, "session_id": None, "workstream_id": None}
         return json.loads(self.state_path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _handoff_file_signature(info: os.stat_result) -> tuple[int, ...]:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    @staticmethod
+    def _index_handoff(latest: dict, item: dict) -> None:
+        scope = item.get("scope", "default")
+        workstream = item.get("workstream_id")
+        latest[(None, None)] = item
+        if isinstance(scope, str):
+            latest[(scope, None)] = item
+        if isinstance(workstream, str) and workstream:
+            latest[(None, workstream)] = item
+            if isinstance(scope, str):
+                latest[(scope, workstream)] = item
+
+    def _read_latest_handoff(self, workstream_id: str | None, scope: str | None) -> dict | None:
+        with self._handoff_lock:
+            for _ in range(3):
+                try:
+                    signature = self._handoff_file_signature(self.handoffs_path.stat())
+                except FileNotFoundError:
+                    self._handoff_signature = None
+                    self._handoff_latest = {}
+                    return None
+                if signature == self._handoff_signature:
+                    return deepcopy(self._handoff_latest.get((scope, workstream_id)))
+                latest = {}
+                try:
+                    with self.handoffs_path.open(encoding="utf-8") as stream:
+                        if self._handoff_file_signature(os.fstat(stream.fileno())) != signature:
+                            continue
+                        for line in stream:
+                            if line.strip():
+                                self._index_handoff(latest, json.loads(line))
+                    if self._handoff_file_signature(self.handoffs_path.stat()) != signature:
+                        continue
+                except FileNotFoundError:
+                    continue
+                self._handoff_latest = latest
+                self._handoff_signature = signature
+                return deepcopy(latest.get((scope, workstream_id)))
+            raise OMMError("VERSION_CONFLICT", "O histórico mudou durante a leitura.",
+                           "Repita a leitura do handoff após a atualização.")
 
     def write_state(self, state: dict) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,8 +201,20 @@ class CanonicalStore:
 
     def append_handoff(self, handoff: dict) -> None:
         self.initialize()
-        with self.handoffs_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(handoff, ensure_ascii=False, sort_keys=True) + "\n")
+        encoded = (json.dumps(handoff, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        with self._handoff_lock:
+            with self.handoffs_path.open("a+b") as stream:
+                before = self._handoff_file_signature(os.fstat(stream.fileno()))
+                stream.seek(-1 if before[2] else 0, os.SEEK_END)
+                boundary = not before[2] or stream.read(1) == b"\n"
+                stream.write(encoded)
+                stream.flush()
+                after = self._handoff_file_signature(os.fstat(stream.fileno()))
+                if (before == self._handoff_signature and boundary and
+                        after[:2] == before[:2] and after[2] == before[2] + len(encoded)):
+                    # OMM callers hold the cross-process data lock for this append.
+                    self._index_handoff(self._handoff_latest, deepcopy(handoff))
+                    self._handoff_signature = after
 
     def create_workstream(self, workstream_id: str, title: str, created_by: str, status: str = "active",
                           scope: str | None = None) -> dict:

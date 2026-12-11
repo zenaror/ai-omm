@@ -20,7 +20,7 @@ from .source_documents import read_source_markdown, read_source_batch as read_so
 from . import artifacts
 from .skills import read_skill, render_resolved_skill, resolve_skill_chain, skill_catalog
 from .usage import UsageRecorder
-from .errors import guard_tool
+from .errors import OMMError, guard_tool
 from . import administration, admin_content, admin_recovery, legacy_cache
 from .http_auth import request_role
 from functools import wraps
@@ -124,6 +124,30 @@ def build_server(root: Path):
         changed: bool
         scope: str
 
+    class AgentDocument(TypedDict):
+        name: str
+        kind: str
+        sha256: str
+        total_chars: int
+        not_modified: bool
+        content: NotRequired[str]
+        start_char: NotRequired[int]
+        next_start_char: NotRequired[int | None]
+
+    class AgentDocuments(TypedDict):
+        items: list[AgentDocument]
+        count: int
+
+    class ArtifactPresence(TypedDict):
+        sha256: str
+        bytes: int
+        status: str
+
+    class ArtifactPreflight(TypedDict):
+        scope: str
+        items: list[ArtifactPresence]
+        count: int
+
     server = MCPServer(
         "One Mind Machine",
         version="0.2.0",
@@ -164,9 +188,10 @@ def build_server(root: Path):
 
     @server.tool()
     @execution_errors
-    def usage_report(days: int = 7, scope: str | None = None) -> dict:
+    def usage_report(days: int = 7, scope: str | None = None, start_day: str | None = None,
+                     end_day: str | None = None, tool_names: list[str] | None = None, top: int = 50) -> dict:
         """Mostra contagens, caracteres e tempos MCP; não contém textos nem mede tokens cobrados."""
-        result = usage.report(days, scope)
+        result = usage.report(days, scope, start_day=start_day, end_day=end_day, tool_names=tool_names, top=top)
         result["runtime_phases"] = omm.phase_report()
         return result
 
@@ -311,6 +336,16 @@ def build_server(root: Path):
         return omm.import_artifact(scope, content_base64, sha256, title, description, origin)
 
     @measured_tool()
+    def preflight_artifacts(scope: str, objects: list[dict], verify: bool = True) -> ArtifactPreflight:
+        """Verifica disponibilidade de objetos por SHA e tamanho no escopo; limite de 32 MiB por chamada."""
+        return artifacts.preflight_artifacts(omm.root, scope, objects, verify)
+
+    @measured_tool()
+    def link_artifact(scope: str, sha256: str, size: int, title: str, description: str, origin: str) -> dict:
+        """Vincula um objeto verificado do mesmo escopo a uma descrição, sem transferir bytes."""
+        return omm.link_artifact(scope, sha256, size, title, description, origin)
+
+    @measured_tool()
     def read_artifact(path: str, expected_sha256: str, offset: int = 0, max_bytes: int = 65536) -> dict:
         """Recupera bytes por páginas base64, verificando o original; não é validação de funcionamento do projeto."""
         return artifacts.read_artifact(omm.root, path, expected_sha256, offset, max_bytes)
@@ -322,9 +357,10 @@ def build_server(root: Path):
 
     @measured_tool()
     def list_artifacts(scope: str, cursor: str | None = None, limit: int = 50,
-                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None) -> dict:
+                       sha256: str | None = None, min_bytes: int | None = None, max_bytes: int | None = None,
+                       compact: bool = False) -> dict:
         """Lista descritores e tamanhos de recuperação por projeto, com paginação; listar não verifica os bytes do original."""
-        return omm.list_artifacts(scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes)
+        return omm.list_artifacts(scope, cursor, limit, sha256=sha256, min_bytes=min_bytes, max_bytes=max_bytes, compact=compact)
 
     @measured_tool()
     def inspect_artifact_archive(scope: str, parts: list[dict], archive_sha256: str,
@@ -613,9 +649,10 @@ def build_server(root: Path):
     @measured_tool()
     def get_skill(name: str, resolve_inheritance: bool = True) -> str:
         """Abre uma skill com a cadeia herdada; use false para ler só o arquivo original."""
-        if resolve_inheritance:
-            return render_resolved_skill(omm.root, name)
-        return read_skill(omm.root, name).content
+        return skill_body(name, resolve_inheritance)
+
+    def skill_body(name, inherit):
+        return render_resolved_skill(omm.root, name) if inherit else read_skill(omm.root, name).content
 
     @measured_tool()
     def save_skill(name: str, content: str, expected_sha256: str | None = None) -> dict:
@@ -650,6 +687,9 @@ def build_server(root: Path):
     @measured_tool()
     def get_role(name: str) -> str:
         """Abre as instruções do papel escolhido dentro de memory/roles/."""
+        return role_body(name)
+
+    def role_body(name):
         parts = name.split("/")
         if not parts or any(part in {"", ".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", part)
                             for part in parts):
@@ -659,6 +699,42 @@ def build_server(root: Path):
         if roles_root not in path.parents or not path.is_file():
             raise ValueError(f"Papel não encontrado: {name}")
         return path.read_text(encoding="utf-8")
+
+    @measured_tool()
+    def read_agent_documents(requests: list[dict]) -> AgentDocuments:
+        """Lê até oito papéis ou skills por nome, com SHA, known_sha256 e páginas opcionais."""
+        if not 1 <= len(requests) <= 8:
+            raise ValueError("Peça de 1 a 8 papéis ou skills.")
+        items = []
+        with omm.operation_lock():
+            for request in requests:
+                if set(request) - {"kind", "name", "resolve_inheritance", "known_sha256",
+                                   "metadata_only", "start_char", "max_chars", "expected_sha256"}:
+                    raise ValueError("Campo de consulta desconhecido.")
+                name, kind = request.get("name"), request.get("kind")
+                inherit, metadata = request.get("resolve_inheritance", True), request.get("metadata_only", False)
+                start, size = request.get("start_char", 0), request.get("max_chars", 4096)
+                known, expected = request.get("known_sha256"), request.get("expected_sha256")
+                if (not isinstance(name, str) or kind not in ("role", "skill")
+                        or type(inherit) is not bool or type(metadata) is not bool
+                        or type(start) is not int or start < 0 or type(size) is not int or not 1 <= size <= 8192
+                        or any(sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha))
+                               for sha in (known, expected))):
+                    raise ValueError("Informe tipo, nome, SHA e limites válidos.")
+                body = role_body(name) if kind == "role" else skill_body(name, inherit)
+                if start > len(body):
+                    raise ValueError("start_char passa do fim do documento.")
+                digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                if expected is not None and expected != digest:
+                    raise OMMError("VERSION_CONFLICT", "O documento mudou.", "Releia o SHA e reinicie a leitura.")
+                item = {"name": name, "kind": kind, "sha256": digest, "total_chars": len(body),
+                        "not_modified": known == digest}
+                if not metadata and known != digest:
+                    end = min(start + size, len(body))
+                    item.update(content=body[start:end], start_char=start,
+                                next_start_char=end if end < len(body) else None)
+                items.append(item)
+        return {"items": items, "count": len(items)}
 
     @measured_tool()
     def save_role(name: str, content: str, expected_sha256: str | None = None) -> dict:
@@ -722,9 +798,9 @@ def build_server(root: Path):
 
     @measured_tool()
     def admin_list_sources(scope: str | None = None, cursor: str | None = None,
-                           limit: int = 50) -> dict:
-        """Inventaria fontes por caminho, independentemente do índice."""
-        return administration.list_sources(omm, scope, cursor, limit)
+                           limit: int = 50, summary_only: bool = False) -> dict:
+        """Inventaria fontes por caminho ou resume o acervo em uso sem ler o conteúdo."""
+        return administration.list_sources(omm, scope, cursor, limit, summary_only=summary_only)
 
     @measured_tool()
     def admin_read_catalog(kind: Literal["projects", "topology"]) -> dict:

@@ -146,7 +146,7 @@ def _descriptor(root, scope, relative, expected=None):
     return card, observed, len(raw)
 
 
-def list_artifacts(root, scope, cursor=None, limit=50, *, sha256=None, min_bytes=None, max_bytes=None):
+def list_artifacts(root, scope, cursor=None, limit=50, *, sha256=None, min_bytes=None, max_bytes=None, compact=False):
     """List live descriptors and cheap blob status; never read blob payloads."""
     scope_name(scope)
     _integer(limit, 1, 200, "Peça de 1 a 200 arquivos por página.")
@@ -200,10 +200,12 @@ def list_artifacts(root, scope, cursor=None, limit=50, *, sha256=None, min_bytes
                     blob_status = "size_mismatch"
                 else:
                     blob_status = "present_unverified"
-            items.append({"path": relative, "descriptor_sha256": sha, "descriptor_bytes": size,
-                          "descriptor_status": "valid", "metadata": card["metadata"],
-                          "recorded_at": card["recorded_at"], "sha256": blob["sha256"],
-                          "bytes": blob["bytes"], "blob_status": blob_status, "blob_hash_verified": False})
+            item = {"path": relative, "descriptor_sha256": sha, "descriptor_bytes": size,
+                    "descriptor_status": "valid", "sha256": blob["sha256"], "bytes": blob["bytes"],
+                    "blob_status": blob_status, "blob_hash_verified": False}
+            if not compact:
+                item.update(metadata=card["metadata"], recorded_at=card["recorded_at"])
+            items.append(item)
         except (OMMError, OSError) as exc:
             if filters:
                 continue
@@ -228,10 +230,10 @@ def _stats():
             "unreadable_entries": 0, "hardlink_aliases": 0}
 
 
-def _measure(path, overall_inodes):
+def _measure(path, overall_inodes, *, file_classes=None):
     result, inodes = _stats(), set()
     overall = _stats()
-    def walk(fd, depth):
+    def walk(fd, depth, top_folder=None):
         if depth > 128:
             _error("RESOURCE_LIMIT", "A árvore de arquivos excede a profundidade permitida.")
         result["directories"] += 1
@@ -249,7 +251,7 @@ def _measure(path, overall_inodes):
                             opened = os.fstat(child)
                             if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino):
                                 _error("VERSION_CONFLICT", "Uma pasta mudou durante a medição.")
-                            walk(child, depth + 1)
+                            walk(child, depth + 1, top_folder or entry.name)
                         finally:
                             os.close(child)
                     elif stat.S_ISREG(info.st_mode):
@@ -257,6 +259,25 @@ def _measure(path, overall_inodes):
                         result["logical_bytes"] += info.st_size
                         key = info.st_dev, info.st_ino
                         blocks = getattr(info, "st_blocks", None)
+                        if file_classes is not None:
+                            if top_folder in {"imports", "snapshots", "roles"}:
+                                label = top_folder
+                            elif depth == 0 and entry.name in {
+                                "handoffs.jsonl", "records.jsonl", "policies.jsonl",
+                                "workstreams.jsonl", "proposals.jsonl", "state.json",
+                            }:
+                                label = entry.name.split(".", 1)[0]
+                            else:
+                                label = "other"
+                            item, seen = file_classes.setdefault(label, (_stats(), set()))
+                            item["files"] += 1
+                            item["logical_bytes"] += info.st_size
+                            item["allocated_bytes_supported"] &= blocks is not None
+                            if key in seen:
+                                item["hardlink_aliases"] += 1
+                            else:
+                                seen.add(key)
+                                item["allocated_bytes_observed"] += (blocks or 0) * 512
                         result["allocated_bytes_supported"] &= blocks is not None
                         if key in inodes:
                             result["hardlink_aliases"] += 1
@@ -308,8 +329,10 @@ def storage_report(root, scope=None):
     else:
         groups.append(("sources", sources))
         scope_paths = []
+    memory_classes = {}
     for area, path in groups:
-        measured, allocation = _measure(path, overall_inodes)
+        measured, allocation = _measure(
+            path, overall_inodes, file_classes=memory_classes if area == "memory" else None)
         allocated_total += allocation
         areas.append({"area": area, **measured})
     for project, path in scope_paths:
@@ -321,7 +344,10 @@ def storage_report(root, scope=None):
             totals[key] = totals[key] and area[key] if key == "allocated_bytes_supported" else totals[key] + area[key]
     totals["allocated_bytes_observed"] = allocated_total
     return {"schema": "omm-storage-report-v1", "scope": scope, "areas": areas, "scopes": scopes,
-            "totals": totals, "physical_space_freed_measured": False, "git_history_inspected": False,
+            "totals": totals, "physical_space_freed_measured": False,
+            "memory_classes": [{"class": name, **item} for name, (item, _) in sorted(memory_classes.items())],
+            "memory_class_allocation_basis": "unique_inodes_within_class_only",
+            "excludes_derived_index_and_backup": True, "git_history_inspected": False,
             "scope_filter_applies_to": "sources_only" if scope is not None else "all_canonical_areas",
             "allocation_basis": "unique_inodes_per_group_and_unique_inodes_across_all_groups_for_totals",
             "accounting_basis": "Arquivos atuais; bytes alocados observados por inode. Não mede espaço liberado nem histórico Git."}
