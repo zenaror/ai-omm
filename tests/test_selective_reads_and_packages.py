@@ -136,6 +136,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual([r["path"] for r in compact["items"]], [r["path"] for r in full["items"]])
             self.assertNotIn("metadata", compact["items"][0])
             blob = root / "sources" / "demo" / "artifacts" / (check["sha256"] + ".blob")
+            changing.write_bytes(b"new")
             blob.write_bytes(b"bad")
             self.assertEqual(artifacts.preflight_artifacts(root, "demo", [check])["items"][0]["status"], "invalid")
             with self.assertRaises(ValueError):
