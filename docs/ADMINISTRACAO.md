@@ -129,3 +129,11 @@ reescrita automática de todas as referências na movimentação, configuração
 serviços fora das cotas e agenda, e recuperação de transações legadas fora do caso inicial comprovadamente substituído.
 Instalação, atualização dos containers, recuperação de serviço indisponível
 e credenciais de implantação continuam no painel de infraestrutura.
+
+
+Quando um cache legado aparecer como `preserve_unknown`, veja o campo
+`diagnostic` em `admin_list_legacy_residues`. Ele indica a categoria da
+recusa, como arquivo ilegível, identidade divergente ou formato
+desconhecido. Quando o arquivo pôde ser lido, o inventário também mostra
+o tamanho e o SHA-256. O relatório omite o conteúdo do cache e mantém a
+proteção da quarentena.

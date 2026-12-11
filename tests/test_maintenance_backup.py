@@ -235,6 +235,29 @@ class MaintenanceBackupTests(unittest.TestCase):
         self.assertEqual(read_backup_state(self.root)["state"], "local_only")
         self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), before)
 
+    def test_unrecognized_cache_reports_category_and_fingerprint_without_contents(self):
+        omm = OMM(self.root)
+        name = ".omm-ledger-repair-0123456789abcdef"
+        source, destination = legacy_cache._locations(omm, self.scope, name)
+        source.mkdir(parents=True)
+        state = source / "state.json"
+        raw = b'{"unknown_field":"private-marker-fixture"}'
+        state.write_bytes(raw)
+        row = legacy_cache.list_residues(omm, self.scope)["items"][0]
+        self.assertEqual(row["diagnostic"], "unknown_envelope")
+        self.assertEqual(row["status"], "preserve_unknown")
+        self.assertFalse(row["eligible"])
+        self.assertEqual(row["sha256"], engine.digest(raw))
+        self.assertEqual(row["bytes"], len(raw))
+        self.assertNotIn("private-marker-fixture", json.dumps(row))
+        self.assertEqual(state.read_bytes(), raw)
+        self.assertFalse(destination.exists())
+
+        (source / "other").touch()
+        row = legacy_cache.list_residues(omm, self.scope)["items"][0]
+        self.assertEqual(row["diagnostic"], "unexpected_directory_entries")
+        self.assertIsNone(row["sha256"])
+
     def test_legacy_cache_is_a_real_backup_blocker_and_survives_interrupted_quarantine(self):
         self.initialize_git()
         job_id = self.job()
