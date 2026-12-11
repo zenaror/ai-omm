@@ -13,6 +13,7 @@ import tempfile
 from . import artifact_inventory as inventory, curation_engine as engine, maintenance
 from . import maintenance_backup
 from .administration import _json, _page, _safe, _sha
+from .errors import OMMError
 from .locking import data_lock_held
 from .models import now_iso
 from .redaction import find_credentials
@@ -21,6 +22,12 @@ SCHEMA = "omm-exact-ledger-repair-cache-v1"
 RECEIPT = "omm-legacy-ledger-quarantine-v1"
 CACHE_PATTERN = re.compile(r"\.omm-ledger-repair-[a-f0-9]{16}")
 MAX_CACHE = 1024 * 1024
+
+
+class CacheValidationError(ValueError):
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
 
 
 def _locations(omm, scope, name):
@@ -35,28 +42,36 @@ def _locations(omm, scope, name):
 
 def _cache_bytes(folder):
     if not folder.is_dir() or {path.name for path in folder.iterdir()} != {"state.json"}:
-        raise ValueError("O cache contém entradas inesperadas. Preserve-o para revisão.")
+        raise CacheValidationError("unexpected_directory_entries", "O cache contém entradas inesperadas. Preserve-o para revisão.")
     return inventory._small(folder / "state.json", MAX_CACHE)
 
 
 def _archive_map(raw):
-    decoded = raw.decode("utf-8")
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise CacheValidationError("not_utf8", "O cache não tem UTF-8 válido.") from exc
     if find_credentials(decoded):
-        raise ValueError("O cache contém uma possível credencial. Preserve-o para revisão.")
-    value = json.loads(decoded)
+        raise CacheValidationError("possible_credential", "O cache contém uma possível credencial. Preserve-o para revisão.")
+    try:
+        value = json.loads(decoded)
+    except json.JSONDecodeError as exc:
+        raise CacheValidationError("invalid_json", "O cache não contém JSON válido.") from exc
     if not isinstance(value, dict) or set(value) != {"schema", "identity", "identity_sha256", "records", "generated_script_sha256"}:
-        raise ValueError("Estrutura de cache legado desconhecida.")
+        raise CacheValidationError("unknown_envelope", "Estrutura de cache legado desconhecida.")
     identity, records, scripts = value["identity"], value["records"], value["generated_script_sha256"]
     if (value["schema"] != SCHEMA or not isinstance(identity, dict)
             or set(identity) != {"schema", "root", "policy", "bundle_sha256", "archives"}
-            or identity["schema"] != SCHEMA or _sha(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()) != value["identity_sha256"]
+            or identity["schema"] != SCHEMA
             or not isinstance(identity["root"], str) or not isinstance(identity["policy"], str)
             or not isinstance(identity["archives"], list) or not isinstance(records, list)
             or not 1 <= len(records) == len(identity["archives"]) <= 4096
             or not isinstance(scripts, dict) or not scripts
             or not all(isinstance(key, str) and engine.valid_hash(sha) for key, sha in scripts.items())
             or not engine.valid_hash(identity["bundle_sha256"])):
-        raise ValueError("A identidade do cache legado não confere.")
+        raise CacheValidationError("identity_shape", "A identidade do cache legado não confere.")
+    if _sha(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()) != value["identity_sha256"]:
+        raise CacheValidationError("identity_digest", "O SHA da identidade do cache legado não confere.")
 
     archives = {}
     for record in identity["archives"]:
@@ -67,10 +82,10 @@ def _archive_map(raw):
                 or type(record["recipe_bytes"]) is not int or record["recipe_bytes"] <= 0
                 or not isinstance(record["id"], str) or not isinstance(record["script"], str)
                 or record["script"] not in scripts):
-            raise ValueError("Inventário de pacotes do cache inválido.")
+            raise CacheValidationError("archive_inventory", "Inventário de pacotes do cache inválido.")
         key = record["sha256"]
         if key in archives:
-            raise ValueError("Pacote duplicado no cache legado.")
+            raise CacheValidationError("duplicate_archive", "Pacote duplicado no cache legado.")
         archives[key] = (record["bytes"], record["script"], record["recipe_bytes"], record["recipe_sha256"])
 
     checked = set()
@@ -84,12 +99,12 @@ def _archive_map(raw):
                 or type(record["declared_members_verified"]) is not int or record["declared_members_verified"] < 0
                 or type(record["parts_verified"]) is not int or record["parts_verified"] < 1
                 or not isinstance(record["new_ledger"], dict) or not isinstance(record["verified_utc"], str)):
-            raise ValueError("Resultado de verificação legado inválido.")
+            raise CacheValidationError("verification_record_shape", "Resultado de verificação legado inválido.")
         key = record["archive_sha256"]
         expected = archives.get(key)
         if expected is None or (record["archive_bytes"], record["recipe_bytes"], record["recipe_sha256"]) != (
                 expected[0], expected[2], expected[3]):
-            raise ValueError("Resultado legado não corresponde ao pacote declarado.")
+            raise CacheValidationError("verification_record_mismatch", "Resultado legado não corresponde ao pacote declarado.")
         checked.add(key)
     return {key: (item[0], item[1]) for key, item in archives.items()}
 
@@ -268,14 +283,16 @@ def list_residues(omm, scope, cursor=None, limit=25):
             else:
                 try:
                     raw = _cache_bytes(path)
+                    row.update(bytes=len(raw), sha256=_sha(raw), measured_file="state.json")
                     archives = _archive_map(raw)
-                except (OSError, ValueError, TypeError, KeyError):
-                    row.update(type="legacy_cache", status="preserve_unknown")
+                except CacheValidationError as exc:
+                    row.update(type="legacy_cache", status="preserve_unknown", diagnostic=exc.reason)
+                except (OSError, OMMError, ValueError, TypeError, KeyError, RecursionError):
+                    row.update(type="legacy_cache", status="preserve_unknown", diagnostic="unreadable_or_invalid")
                 else:
-                    row.update(type="legacy_cache", status="needs_qualification", bytes=len(raw), sha256=_sha(raw),
+                    row.update(type="legacy_cache", status="needs_qualification",
                                dependencies=["curadoria concluída", "recibos e arquivos preservados"],
-                               archives=len(archives), eligibility_tool="admin_quarantine_legacy_cache",
-                               measured_file="state.json")
+                               archives=len(archives), eligibility_tool="admin_quarantine_legacy_cache")
             items.append(row)
         for path in custody.parent.glob("omm-ledger-repair-*.json"):
             name = "." + path.stem

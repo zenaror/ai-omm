@@ -44,6 +44,9 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Consertado
 
+- Quando a quarentena recusa um cache legado, o inventário mostra a
+  categoria da recusa sem revelar o conteúdo do arquivo.
+
 - Consultas repetidas de handoff reaproveitam o estado corrente enquanto o
   histórico permanece igual, reduzindo o tempo de leitura em históricos longos.
 
