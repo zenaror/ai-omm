@@ -135,7 +135,9 @@ async def remote(args):
     import httpx2
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
-    async with httpx2.AsyncClient(headers={"Authorization": "Bearer " + token},
+    from .usage_context import mechanical_headers
+    headers = {"Authorization": "Bearer " + token, **mechanical_headers()}
+    async with httpx2.AsyncClient(headers=headers,
                                  timeout=60, follow_redirects=False) as http:
         async with streamable_http_client(args.mcp_url, http_client=http) as streams:
             async with ClientSession(streams[0], streams[1]) as session:

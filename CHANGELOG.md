@@ -7,6 +7,16 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 ### Adicionado
 
+- Diagnóstico de uso com resumo opcional e comparação de capturas agregadas.
+  Reconhece reenvios, reinício, perda de histórico e limites da medição sem
+  presumir economia de créditos. Clientes podem declarar origem e finalidade
+  em categorias limitadas; recibos locais de entrega exportam só agregados.
+
+- Fontes podem declarar vigência e referência de fechamento em um cabeçalho
+  opcional. Busca e leitura levam um aviso curto junto do trecho, sem alterar
+  o relato histórico. Referências respeitam o escopo e avisam sobre caminhos
+  ausentes, ciclos, hashes divergentes e limites de conferência.
+
 - Pacotes de evidências agora reaproveitam partes que a OMM já guarda. O
   manifesto permite recuperar os arquivos e conferir seus hashes.
 - Fontes, papéis e habilidades podem responder só com a versão conhecida,

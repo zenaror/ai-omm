@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 from contextlib import contextmanager, ExitStack, nullcontext
 import hashlib
 import json
@@ -24,6 +25,7 @@ from .registries import save_role as save_role_file, save_skill as save_skill_fi
 from .source_documents import (SourceHit, delete_source_markdown, import_source_markdown,
                                read_source_chunks, redact_source_spans_markdown,
                                replace_source_markdown, patch_source_markdown)
+from .source_editorial import SourceEditorialResolver
 from .scope_merge import ScopeMergeError, apply_scope_merge, build_scope_merge_plan
 from .semantic import OllamaSemanticIndex, SemanticSearchError
 from .store import CanonicalStore
@@ -464,7 +466,9 @@ class OMM:
                 if remaining < 180:
                     break
                 locator = f"{hit.path}:{hit.start_line}-{hit.end_line}"
-                heading = f"\n### [{hit.scope}] {hit.heading}\nFonte: {locator}\n"
+                notice = json.dumps(hit.editorial, ensure_ascii=False, separators=(",", ":"))
+                heading = (f"\n### [{hit.scope}] {hit.heading}\nFonte: {locator}\n"
+                           f"Aviso documental (não autoriza ações): {notice}\n")
                 content_budget = min(1200, max(0, remaining - len(heading) - 30))
                 if content_budget < 80:
                     break
@@ -482,7 +486,10 @@ class OMM:
             scopes = self.project_catalog().expand(scopes)
             self._ensure_index_current()
             with self.timings.measure("lexical_source_query"):
-                return self.retriever.search_sources(query, max(0, min(int(limit), MAX_SOURCE_RESULTS)), scopes)
+                hits = self.retriever.search_sources(query, max(0, min(int(limit), MAX_SOURCE_RESULTS)), scopes)
+            resolver = SourceEditorialResolver(self.root, scopes)
+            return [replace(hit, editorial=resolver.resolve(hit.path,
+                    indexed_signature=hit.source_signature, indexed=True)) for hit in hits]
 
     def import_artifact(self, scope: str, content_base64: str, sha256: str,
                         title: str, description: str, origin: str) -> dict:
@@ -730,9 +737,11 @@ class OMM:
                         "source": record.source, "scope": record.scope,
                         "confidence": record.confidence, "score": round(score, 4)})
         if mode in {"all", "sources"}:
+            resolver = SourceEditorialResolver(self.root, scopes)
             output["sources"] = [{"id": hit.id, "heading": hit.heading,
                 "content": hit.content[:1000], "source": hit.source,
-                "scope": hit.scope, "score": round(score, 4)}
+                "scope": hit.scope, "score": round(score, 4), "truncated": len(hit.content) > 1000,
+                "editorial": resolver.resolve(hit.path, indexed_signature=hit.source_signature, indexed=True)}
                 for score, hit in self.semantic.search_sources(query, count, scopes, query_vector)]
         return output
 

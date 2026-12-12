@@ -59,6 +59,10 @@ Depois, configure o assistente para acessar `http://localhost:8000/mcp` e diga a
 
 Para entender o que cada ferramenta faz, consulte o [guia simples das ferramentas MCP](docs/FERRAMENTAS_MCP.md), com exemplos de consulta, memória, fontes, skills e handoffs.
 
+Trechos de fontes podem trazer [avisos de vigência](docs/VIGENCIA_DAS_FONTES.md):
+um estudo histórico conserva seu texto e aponta para o fechamento declarado,
+sem transformar frases antigas em tarefas novas. Sem aviso, a vigência é desconhecida.
+
 Para conferir a revisão de um checkpoint, entender erros ou continuar com
 segurança quando a conexão faltar, veja [Continuidade e diagnóstico](docs/CONTINUIDADE.md).
 
@@ -67,6 +71,11 @@ Siga o guia [Como usar a OMM nos agentes](docs/USAR_OMM_NOS_AGENTES.md). Para in
 Por padrão, a OMM usa busca textual local. A busca semântica é opcional: em vez de exigir as mesmas palavras, ela tenta encontrar o mesmo assunto. Na stack Docker, o perfil opcional `semantic` inicia o Ollama e baixa um modelo pequeno para essa tarefa. Veja [como ativar](docs/USAR_MCP.md#busca-semântica-procurar-pelo-assunto). Agentes podem sugerir memórias para aprovação no painel.
 
 Para economizar contexto, agentes podem corrigir trechos com `patch_source`, sem reenviar documentos inteiros. `get_handoff` e o hash esperado em `handoff` protegem a passagem de trabalho contra outra sessão. [O guia de avaliação](docs/AVALIAR_MELHORIAS.md) explica como comparar recuperação, texto enviado e consumo real informado pelo provedor. `usage_report` mostra contagens e tamanhos das chamadas MCP sem guardar seu texto; não mede tokens faturados. Veja [ferramentas e exemplos](docs/FERRAMENTAS_MCP.md) e [as orientações de uso](docs/USAR_OMM_NOS_AGENTES.md#economia-de-contexto-sem-perder-continuidade).
+
+O diagnóstico pode devolver só um resumo ou comparar duas capturas por código,
+sem repetir análise de modelo. Origem e finalidade são declarações opcionais;
+o que não foi informado permanece desconhecido. Veja [como medir o uso e gerar
+um recibo agregado por entrega](docs/MEDICAO_DE_USO.md#ver-só-o-necessário-na-omm).
 
 Projetos sem mapa próprio de agentes recebem as regras globais na mesma consulta.
 Frentes paralelas podem ser consultadas e atualizadas pelo MCP, com proteção por

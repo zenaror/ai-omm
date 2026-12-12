@@ -30,6 +30,8 @@ class BearerTokenMiddleware:
         elif candidate and hmac.compare_digest(candidate, self.token):
             role = "agent" if self.admin_token else "admin"
         if role:
+            from .usage_context import from_headers, REQUEST_USAGE_KEY
+            scope = dict(scope, **{REQUEST_USAGE_KEY: from_headers(headers)})
             marker = request_role.set(role)
             try:
                 await self.app(scope, receive, send)

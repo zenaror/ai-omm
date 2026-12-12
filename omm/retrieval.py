@@ -248,7 +248,10 @@ class SQLiteFTSRetriever:
             return []
         fts_query = " OR ".join(f'"{term}"' for term in terms)
         with self._connect() as db:
-            sql = ("SELECT id,scope,path,heading,start_line,end_line,content FROM source_chunks "
+            manifest = db.execute("SELECT name FROM sqlite_master WHERE name='source_manifest'").fetchone()
+            version = ("(SELECT signature FROM source_manifest WHERE path=source_chunks.path)"
+                       if manifest else "NULL")
+            sql = ("SELECT id,scope,path,heading,start_line,end_line,content," + version + " FROM source_chunks "
                    "WHERE source_chunks MATCH ?")
             params: list[object] = [fts_query]
             if scopes is not None:
@@ -260,7 +263,7 @@ class SQLiteFTSRetriever:
             params.append(limit)
             rows = db.execute(sql, params).fetchall()
         return [SourceHit(id=r[0], scope=r[1], path=r[2], heading=r[3],
-                          start_line=r[4], end_line=r[5], content=r[6])
+                          start_line=r[4], end_line=r[5], content=r[6], source_signature=r[7])
                 for r in rows]
 
     def source_chunk_count(self) -> int:

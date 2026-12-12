@@ -62,6 +62,18 @@ Mostra quanto texto passa pelas ferramentas MCP e quantas chamadas foram feitas.
 
 O escopo é opcional. O relatório soma o período em UTC e mostra os 50 maiores grupos por ferramenta/projeto, incluindo falhas e tempos. Os totais incluem os grupos que ficaram fora da lista; `truncated=true` avisa o corte. Consulte um projeto específico para reduzir a resposta. A consulta ao relatório não conta a si mesma.
 
+O padrão é `mode="full"` e mantém esse formato. Para receber só totais e
+cobertura, use `mode="compact"`; `groups=["tools","errors"]` acrescenta apenas
+os grupos pedidos. A resposta compacta limita detalhes a 16 KiB de JSON UTF-8.
+`mode="snapshot"` guarda uma base agregada local e devolve `snapshot_id`.
+`mode="delta", baseline_id=...` compara com essa base por código, sem modelo.
+O resultado informa compatibilidade, cobertura, mudanças materiais,
+`change_id` e `next_baseline_id`. Avance a base após tratar o resultado e envie
+o último `change_id` em `seen_change_id` para reconhecer reenvios.
+`material_thresholds` aceita limites opcionais de `calls`, `chars` e `failures`;
+não representa preços. `runtime_phases` permanece apenas no modo `full`.
+Veja [passos, origem opcional, limites e recibos de entrega](MEDICAO_DE_USO.md#ver-só-o-necessário-na-omm).
+
 `error_rows` mostra até 50 grupos de falhas por ferramenta, projeto e categoria,
 como `VERSION_CONFLICT`. `errors_truncated` avisa se há mais grupos.
 `classified_failures` conta as falhas com categoria; `unclassified_failures`
@@ -205,6 +217,11 @@ Procure palavras nos documentos guardados na OMM. É como localizar a página ce
 
 **O que acontece e o que conferir:** Consulta. Retorna até 3 trechos curtos, mesmo se pedir mais. O trecho é uma pista; confira o documento com read_source.
 
+Cada trecho traz `editorial`, um aviso curto de vigência declarada e referência
+de fechamento, quando houver. Sem declaração, a vigência é `unknown`.
+O aviso preserva o texto histórico e não autoriza ações. Veja
+[como declarar e conferir a vigência](VIGENCIA_DAS_FONTES.md).
+
 **Exemplo de parâmetros:**
 
 ```json
@@ -237,6 +254,10 @@ Leia algumas linhas de um documento e obtenha a impressão digital do arquivo in
 Leia vários trechos de uma vez quando um script precisar recuperar documentos
 inteiros. Para entender uma decisão, continue abrindo apenas o trecho necessário.
 O retorno preserva caracteres, acentos e quebras de linha do original.
+
+As leituras por linhas e por janelas trazem o mesmo aviso `editorial`, separado
+do conteúdo. A conferência de referências pode mudar mesmo com
+`not_modified: true`, pois esse campo compara apenas o arquivo solicitado.
 
 ```json
 {"requests": [{"path": "sources/meu-projeto/docs/regras.md", "start_char": 0, "max_chars": 8000}]}
@@ -331,6 +352,9 @@ antes de usar os registros novos de manutenção.
 Procure pelo assunto, mesmo usando palavras diferentes das que foram guardadas.
 
 **O que acontece e o que conferir:** Consulta que pode preparar um cache de busca. Precisa da busca semântica habilitada. Se vier status=building, acompanhe a preparação e use a busca comum enquanto espera. Confira a origem dos resultados.
+
+Os resultados de fontes incluem o mesmo aviso `editorial` da busca por palavras.
+Um aviso ausente ou inválido não comprova vigência; o trecho original permanece.
 
 **Exemplo de parâmetros:**
 
