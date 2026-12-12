@@ -179,6 +179,7 @@ class MaintenanceBackupTests(unittest.TestCase):
     def test_invalid_inspection_admission_does_not_create_a_job(self):
         valid = {"path": self.artifact["path"], "sha256": self.artifact["sha256"]}
         invalid = [[{"path": valid["path"]}], [{**valid, "unexpected": "invented"}],
+                   [{**valid, "bytes": len(self.archive.getvalue())}],
                    ["invented"], [{**valid, "sha256": "invalid"}],
                    [{**valid, "path": "sources/other/artifacts/invalid.artifact.md"}]]
         with patch("omm.maintenance._launch"):
@@ -247,6 +248,75 @@ class MaintenanceBackupTests(unittest.TestCase):
             _validate_sources(self.root)
         (folder / "unknown.json").unlink()
         _validate_sources(self.root)
+
+    def test_legacy_bytes_inspection_is_preserved_through_sync_and_recovery(self):
+        self.initialize_git()
+        part = {"path": self.artifact["path"], "sha256": self.artifact["sha256"],
+                "bytes": len(self.archive.getvalue())}
+        job_id = self.rejected_inspection(parts=[part])
+        folder = mt._folder(self.root, self.scope, job_id)
+        before = {name: (folder / name).read_bytes() for name in ("input.json", "state.json")}
+        omm = OMM(self.root)
+        self.assertTrue(administration.preview_backup(omm)["ok"])
+        self.assertTrue(sync_with_backup_report(self.root)["pushed"])
+        revision = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.remote, "rev-parse", "refs/heads/main"), revision)
+        git(self.other, "pull", "--ff-only", "origin", "main")
+        restored = validate_maintenance(self.other)
+        prefix = folder.relative_to(self.root).as_posix()
+        self.assertEqual(restored["jobs"][prefix]["state"]["status"], "failed")
+        receipt = backup_verify.verify_revision(omm, revision, "legacy-bytes-recovery")
+        self.assertEqual(receipt["revision"], revision)
+        self.assertTrue(receipt["lexical_index_rebuilt"])
+        self.assertFalse(receipt["active_restore_performed"])
+        for name, raw in before.items():
+            self.assertEqual((folder / name).read_bytes(), raw)
+            self.assertEqual((self.other / prefix / name).read_bytes(), raw)
+        self.assertFalse((folder / "inspection").exists())
+        self.assertFalse((self.other / prefix / "inspection").exists())
+
+    def test_legacy_bytes_metadata_has_strict_types_bounds_and_complete_identity(self):
+        valid = {"path": self.artifact["path"], "sha256": self.artifact["sha256"]}
+        for value in (1, artifacts.MAX_BYTES):
+            with self.subTest(accepted_bytes=value):
+                root = self.base / f"legacy-bytes-valid-{value}"
+                part = {**valid, "bytes": value, "descriptor_sha256": "0" * 64}
+                job_id = self.rejected_inspection(parts=[part], root=root)
+                _validate_sources(root)
+                # This is preserved historical metadata, not a verified size.
+                self.assertEqual(mt.get_job(root, self.scope, job_id)["status"], "failed")
+        invalid = [{**valid, "bytes": value} for value in
+                   (True, False, None, 0, -1, artifacts.MAX_BYTES + 1, "1", 1.5, {}, [])]
+        invalid += [{"path": valid["path"], "bytes": 1}, {"sha256": valid["sha256"], "bytes": 1},
+                    {**valid, "bytes": 1, "extra": "invented"},
+                    {**valid, "bytes": 1, "path": "sources/other/artifacts/" + "0" * 64 + ".artifact.md"},
+                    {**valid, "bytes": 1, "sha256": "invalid"},
+                    {**valid, "bytes": 1, "descriptor_sha256": {"token": "invented"}}]
+        for index, part in enumerate(invalid):
+            with self.subTest(rejected_part=part):
+                root = self.base / f"legacy-bytes-invalid-{index}"
+                self.rejected_inspection(parts=[part], root=root)
+                with self.assertRaises(BackupError):
+                    _validate_sources(root)
+
+    def test_legacy_bytes_does_not_exempt_active_or_changed_records(self):
+        part = {"path": self.artifact["path"], "sha256": self.artifact["sha256"], "bytes": 1}
+        job_id = self.rejected_inspection(parts=[part])
+        folder = mt._folder(self.root, self.scope, job_id)
+        state = mt._state(folder)
+        for change in ({"status": "queued"}, {"status": "completed"}, {"transaction_pending": True},
+                       {"data_changes_possible": True}, {"progress": {"event": "invented"}},
+                       {"results": {"invented": {}}}, {"input_sha256": "0" * 64}):
+            with self.subTest(change=change):
+                mt._atomic(folder / "state.json", {**state, **change})
+                with self.assertRaises(BackupError):
+                    _validate_sources(self.root)
+        mt._atomic(folder / "state.json", state)
+        with data_lock(mt._worker_lock(folder)), self.assertRaises(BackupError):
+            _validate_sources(self.root)
+        (folder / "inspection").mkdir()
+        with self.assertRaises(BackupError):
+            _validate_sources(self.root)
 
     def test_rejected_inspection_does_not_exempt_credential_like_input(self):
         self.rejected_inspection(parts=[{"path": self.artifact["path"],

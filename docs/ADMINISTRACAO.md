@@ -94,6 +94,20 @@ por uma curadoria verificável. Estágios de transação têm um fluxo próprio.
 Inventários de inspeções concluídas continuam disponíveis para leitura,
 verificação de membros e backup.
 
+## Preservar uma inspeção antiga recusada
+
+Uma versão antiga podia guardar um pedido antes de recusar seu formato. O
+backup pode preservar esse histórico quando a tentativa já falhou, não alterou
+dados e não deixou processo ativo, resultado ou inspeção parcial. O registro
+continua marcado como falha; seus arquivos e sua identificação não são editados.
+
+A exceção aceita campos obrigatórios ausentes ou o campo de tamanho legado
+`bytes` junto de `path` e `sha256` válidos. Nesse segundo caso, `bytes` deve ser
+um inteiro de 1 a 8.388.608. Ele é uma declaração histórica, não uma medição
+conferida do arquivo. Outros campos extras, valores inválidos e estados de
+trabalho em andamento continuam bloqueados. Pedidos novos ainda devem usar
+somente os campos documentados pela ferramenta de inspeção.
+
 ## Conferir uma recuperação
 
 `admin_list_backup_versions` lista revisões do Git local, sem alterar o remoto.

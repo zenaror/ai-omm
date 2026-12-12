@@ -56,8 +56,10 @@ detalhes da implementação. O formato segue o [Keep a Changelog](https://keepac
 
 - Pedidos incompletos de inspeção são recusados antes de criar um registro.
   O backup pode preservar registros antigos rejeitados por campos obrigatórios
-  ausentes, sem apagar seu histórico, quando não houve alteração de arquivos.
-  Pedidos com campos extras ou estruturas desconhecidas continuam bloqueados.
+  ausentes ou pelo campo de tamanho legado `bytes`, sem apagar seu histórico,
+  quando não houve alteração de arquivos. Esse tamanho deve ser um inteiro
+  válido junto de caminho e SHA completos. Outros campos extras e estruturas
+  desconhecidas continuam bloqueados; a inspeção permanece marcada como falha.
 
 - A quarentena de cache legado aceita variações nos campos auxiliares dos
   registros de verificação. A OMM continua conferindo a identidade e os

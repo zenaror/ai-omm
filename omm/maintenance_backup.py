@@ -119,15 +119,17 @@ def _check_job_files(root, folder):
 
 
 def _inert_rejected_inspection(folder, state, payload, error):
-    """Preserve one legacy admission failure, never treat its input as usable.
+    """Preserve bounded legacy admission failures, never reuse their input.
 
     The old entry point persisted incomplete part dictionaries before the
-    worker rejected them. Only missing required fields are admitted here;
-    unknown fields and malformed present values stay blocked. Reproduce the
-    pre-I/O rejection and require no output, worker or transaction. The caller
-    has already checked the unchanged input and state identities.
+    worker rejected them. Admit missing required fields or the known legacy
+    bytes field beside complete part identities. This preserves a rejected
+    declaration, not a measured size or a successful inspection. Other fields
+    and malformed values stay blocked. Reproduce the pre-I/O rejection and
+    require no output, worker or transaction. The caller has already checked
+    the unchanged input and state identities.
     """
-    from . import artifact_inventory as inventory, maintenance as mt
+    from . import artifacts, artifact_inventory as inventory, maintenance as mt
     from .locking import data_lock_held
     from .redaction import find_credentials
 
@@ -138,7 +140,10 @@ def _inert_rejected_inspection(folder, state, payload, error):
                       "blockers_count": 0, "write_outcome": "cleanup_not_started"}
     prefix = f"sources/{state['scope']}/artifacts/"
     for part in payload["parts"]:
-        if not isinstance(part, dict) or set(part) - {"path", "sha256", "descriptor_sha256"}:
+        if not isinstance(part, dict) or set(part) - {"path", "sha256", "descriptor_sha256", "bytes"}:
+            return False
+        if "bytes" in part and (not {"path", "sha256"} <= set(part)
+                or type(part["bytes"]) is not int or not 1 <= part["bytes"] <= artifacts.MAX_BYTES):
             return False
         if "path" in part:
             path = part["path"]
@@ -155,7 +160,8 @@ def _inert_rejected_inspection(folder, state, payload, error):
             and state["progress"] == {} and state["results"] == {}
             and state["error"] == expected_error and not (folder / "inspection").exists()
             and not data_lock_held(mt._worker_lock(folder))
-            and not any(find_credentials(value) for part in payload["parts"] for value in part.values()))
+            and not any(find_credentials(value) for part in payload["parts"]
+                        for value in part.values() if isinstance(value, str)))
 
 
 def _state_and_input(root, prefix):
