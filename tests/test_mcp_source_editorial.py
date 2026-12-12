@@ -6,7 +6,7 @@ import unittest
 
 
 class MCPSourceEditorialTests(unittest.IsolatedAsyncioTestCase):
-    async def test_notices_and_original_excerpts_reach_both_clients(self):
+    async def test_notices_and_original_excerpts_follow_advertised_transport(self):
         try:
             import httpx2
             from mcp.server.mcpserver import MCPServer  # noqa: F401
@@ -39,12 +39,11 @@ class MCPSourceEditorialTests(unittest.IsolatedAsyncioTestCase):
                 async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765", headers=headers) as client:
                     sequence = 0
 
-                    async def call(name, arguments, authorized=True):
+                    async def rpc(method, params, authorized=True):
                         nonlocal sequence
                         sequence += 1
                         response = await client.post("/mcp", headers={"Authorization": "Bearer " + token} if authorized else {},
-                            json={"jsonrpc": "2.0", "id": sequence, "method": "tools/call",
-                                  "params": {"name": name, "arguments": arguments}})
+                            json={"jsonrpc": "2.0", "id": sequence, "method": method, "params": params})
                         if not authorized:
                             self.assertEqual(response.status_code, 401)
                             self.assertNotIn("agendarZZ", response.text)
@@ -53,17 +52,36 @@ class MCPSourceEditorialTests(unittest.IsolatedAsyncioTestCase):
                         raw = next((row[6:] for row in response.text.splitlines() if row.startswith("data: ")), response.text)
                         result = json.loads(raw)["result"]
                         self.assertFalse(result.get("isError", False), result)
-                        structured = result["structuredContent"]
-                        data = structured.get("result", structured)
+                        return result
+
+                    listed = await rpc("tools/list", {})
+                    schemas = {tool["name"]: tool for tool in listed["tools"]}
+
+                    async def call(name, arguments, authorized=True):
+                        result = await rpc("tools/call", {"name": name, "arguments": arguments}, authorized)
+                        if not authorized:
+                            return None
                         text = [json.loads(block["text"]) for block in result["content"] if block["type"] == "text"]
+                        self.assertTrue(text, result)
                         text_data = text[0] if len(text) == 1 else text
                         if isinstance(text_data, dict):
                             text_data = text_data.get("result", text_data)
                         # List tools can emit one JSON block per item.
-                        if isinstance(data, list) and not isinstance(text_data, list):
-                            text_data = [text_data]
-                        self.assertEqual(data, text_data)
-                        return data
+                        if name == "search_sources":
+                            if not isinstance(text_data, list):
+                                text_data = [text_data]
+                            self.assertIsInstance(text_data, list)
+                        else:
+                            self.assertIsInstance(text_data, dict)
+                        # Bare dict tools use JSON text. An advertised output
+                        # schema additionally promises structured content.
+                        if schemas[name].get("outputSchema") is not None:
+                            self.assertIn("structuredContent", result)
+                        if "structuredContent" in result:
+                            structured = result["structuredContent"]
+                            self.assertIsInstance(structured, dict)
+                            self.assertEqual(structured.get("result", structured), text_data)
+                        return text_data
 
                     searches = await call("search_sources", {"query": "agendarZZ", "scope": "demo", "include_global": False})
                     lines = await call("read_source", {"path": source, "start_line": line, "end_line": line})
