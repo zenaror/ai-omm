@@ -21,6 +21,7 @@ from .latency import BOUNDS_MS, bucket_index, distribution
 ERROR_CODES = frozenset({"VERSION_CONFLICT", "UNKNOWN_WORKSTREAM", "PROFILE_NOT_FOUND",
                          "NOT_FOUND", "PERMISSION_DENIED", "ALREADY_EXISTS", "INVALID_ARGUMENT",
                          "TIMEOUT", "STORAGE_UNAVAILABLE", "INTERNAL_ERROR"})
+_PROCESS_ID = os.urandom(16).hex()
 
 
 class UsageRecorder:
@@ -32,6 +33,7 @@ class UsageRecorder:
         except ValueError:
             self.retention_days = 30
         self.write_failures = 0
+        self.process_id = _PROCESS_ID
 
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,6 +57,9 @@ class UsageRecorder:
             day TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL,
             bucket INTEGER NOT NULL, calls INTEGER NOT NULL,
             PRIMARY KEY(day,tool,scope,bucket))""")
+        from .usage_views import initialize
+        initialize(db)
+        db.commit()
         return db
 
     @staticmethod
@@ -114,6 +119,7 @@ class UsageRecorder:
             db.execute("DELETE FROM usage_errors_daily WHERE day < ?", (cutoff,))
             db.execute("DELETE FROM usage_source_failures_daily WHERE day < ?", (cutoff,))
             db.execute("DELETE FROM usage_latency_daily WHERE day < ?", (cutoff,))
+            db.execute("DELETE FROM usage_origins_daily WHERE day < ?", (cutoff,))
             known = db.execute("SELECT 1 FROM usage_daily WHERE scope=? LIMIT 1", (scope,)).fetchone()
             if not known and db.execute("SELECT COUNT(DISTINCT scope) FROM usage_daily").fetchone()[0] >= 128:
                 scope = "_other"
@@ -127,6 +133,8 @@ class UsageRecorder:
             db.execute("""INSERT INTO usage_latency_daily VALUES(?,?,?,?,1)
                 ON CONFLICT(day,tool,scope,bucket) DO UPDATE SET calls=calls+1""",
                 (now.date().isoformat(), tool, scope, bucket_index(elapsed_ms)))
+            from .usage_views import record_origin
+            record_origin(db, now.date().isoformat(), tool, scope, inputs, outputs, failed)
             if failed and error_code is not None:
                 code = error_code if error_code in ERROR_CODES else "INTERNAL_ERROR"
                 db.execute("""INSERT INTO usage_errors_daily VALUES(?,?,?,?,1)
@@ -191,9 +199,10 @@ class UsageRecorder:
             return_annotation=annotations.get("return", signature.return_annotation))
         return measured
 
-    def report(self, days: int = 7, scope: str | None = None, *,
+    def _report(self, days: int = 7, scope: str | None = None, *,
                start_day: str | None = None, end_day: str | None = None,
-               tool_names: list[str] | None = None, top: int = 50) -> dict:
+               tool_names: list[str] | None = None, top: int = 50,
+               _origins: bool = False, _selection_only: bool = False) -> dict:
         if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= self.retention_days:
             raise ValueError(f"Escolha de 1 a {self.retention_days} dias.")
         if type(top) is not int or not 1 <= top <= 100:
@@ -235,11 +244,12 @@ class UsageRecorder:
                   "source_error_rows": [], "source_errors_overflow": 0,
                   "source_error_measurement": "Amostra limitada a 200 grupos por dia, desde esta versão. path_key é SHA-256 do JSON compacto da lista ordenada de caminhos UTF-8; não guarda caminhos nem conteúdo. Lotes têm chave conjunta, não identificam qual item falhou. Não mede retrospectivamente falhas antigas.",
                   "error_measurement": "Categorias de falhas desde esta versão; falhas antigas não têm categoria. Sem mensagens de erro ou conteúdo das chamadas."}
-        if not self.enabled or not self.path.exists():
+        if _selection_only or not self.enabled or not self.path.exists():
             return result
         sql = "SELECT tool,scope,SUM(calls),SUM(failures),SUM(input_chars),SUM(output_chars),SUM(total_ms),MAX(max_ms) FROM usage_daily WHERE " + filters
         sql += " GROUP BY tool,scope ORDER BY SUM(input_chars)+SUM(output_chars) DESC,scope,tool"
         with closing(self._connect()) as db:
+            db.execute("BEGIN")
             rows = list(db.execute(sql, params))
             result["group_count"] = len(rows)
             result["truncated"] = len(rows) > top
@@ -290,4 +300,25 @@ class UsageRecorder:
                                             for t,s,c,k,kind,n,f in source_rows[:20]]
             # Overflow cannot be assigned to a project reliably; label it globally.
             result["source_errors_overflow"] = db.execute("SELECT COALESCE(SUM(failures),0) FROM usage_source_failures_daily WHERE day BETWEEN ? AND ? AND path_kind='overflow'", params[:2]).fetchone()[0]
+            if _origins:
+                from .usage_views import origin_summary
+                result["origin_summary"] = origin_summary(db, filters, params, top, result["totals"]["calls"])
         return result
+
+    def report(self, days: int = 7, scope: str | None = None, *,
+               start_day: str | None = None, end_day: str | None = None,
+               tool_names: list[str] | None = None, top: int = 50,
+               mode: str = "full", groups: list[str] | None = None,
+               baseline_id: str | None = None, seen_change_id: str | None = None,
+               material_thresholds: dict | None = None) -> dict:
+        """The default contract stays unchanged; compact/capture/delta are explicit."""
+        if mode == "full":
+            if any(v is not None for v in (groups, baseline_id, seen_change_id, material_thresholds)):
+                raise ValueError("Use compact, snapshot ou delta para as opções adicionais.")
+            return self._report(days, scope, start_day=start_day, end_day=end_day,
+                                tool_names=tool_names, top=top)
+        from .usage_views import report_view
+        return report_view(self, days, scope, start_day=start_day, end_day=end_day,
+                           tool_names=tool_names, top=top, mode=mode, groups=groups,
+                           baseline_id=baseline_id, seen_change_id=seen_change_id,
+                           material_thresholds=material_thresholds)

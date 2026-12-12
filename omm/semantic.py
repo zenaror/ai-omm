@@ -439,11 +439,17 @@ class OllamaSemanticIndex:
         ids = [row[0] for _, row in ranked]
         with self._connect() as db:
             contents: dict[str, str] = {}
+            signatures: dict[str, str] = {}
             try:
-                contents.update(db.execute(
-                    f"SELECT id,content FROM source_chunks WHERE id IN ({','.join('?' for _ in ids)})",
+                manifest = db.execute("SELECT name FROM sqlite_master WHERE name='source_manifest'").fetchone()
+                version = ("(SELECT signature FROM source_manifest WHERE path=source_chunks.path)"
+                           if manifest else "NULL")
+                rows = db.execute(
+                    f"SELECT id,content,{version} FROM source_chunks WHERE id IN ({','.join('?' for _ in ids)})",
                     ids,
-                ).fetchall())
+                ).fetchall()
+                contents.update((item_id, content) for item_id, content, _ in rows)
+                signatures.update((item_id, signature) for item_id, _, signature in rows)
             except sqlite3.OperationalError:
                 # Keep old standalone indexes readable until their lexical table is rebuilt.
                 pass
@@ -458,7 +464,8 @@ class OllamaSemanticIndex:
                                 if content and not _is_content_hash(content))
         return [(score, SourceHit(id=row[0], scope=row[1], heading=row[2],
                                   content=contents.get(row[0], ""), path=row[3],
-                                  start_line=row[4] or 1, end_line=row[5] or 1))
+                                  start_line=row[4] or 1, end_line=row[5] or 1,
+                                  source_signature=signatures.get(row[0])))
                 for score, row in ranked]
 
     def chunk_count(self) -> int:

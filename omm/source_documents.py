@@ -39,6 +39,8 @@ class SourceHit:
     start_line: int
     end_line: int
     content: str
+    source_signature: str | None = None
+    editorial: dict | None = None
 
     @property
     def source(self) -> str:
@@ -177,6 +179,8 @@ def _read_source_markdown(root: Path, source: str, start_line: int,
     if start_line > len(lines):
         raise ValueError("A linha inicial não existe nessa fonte.")
     selected = "\n".join(lines[start_line - 1:end_line])
+    from .source_editorial import direct_resolver
+    canonical_source = target.relative_to(root.resolve()).as_posix()
     return {
         "source": target.relative_to(root.resolve()).as_posix(),
         "start_line": start_line,
@@ -187,6 +191,7 @@ def _read_source_markdown(root: Path, source: str, start_line: int,
         "origin": "canonical",
         "file_modified_at": datetime.fromtimestamp(modified_at, timezone.utc).isoformat(),
         "currentness": "not_verified",
+        "editorial": direct_resolver(root, canonical_source).resolve(canonical_source, raw=raw),
         "total_lines": len(lines),
         "next_start_line": end_line + 1 if end_line < len(lines) and len(selected) <= 8000 else None,
     }
@@ -229,14 +234,18 @@ def _read_source_batch(root: Path, requests: list[dict]) -> dict:
                 text = raw.decode("utf-8")
             except UnicodeError as exc:
                 raise ValueError("A fonte precisa estar em UTF-8.") from exc
-            cached[target] = text, len(raw), hashlib.sha256(raw).hexdigest()
-        text, byte_count, digest = cached[target]
+            from .source_editorial import direct_resolver
+            canonical_source = target.relative_to(root.resolve()).as_posix()
+            editorial = direct_resolver(root, canonical_source).resolve(canonical_source, raw=raw)
+            cached[target] = text, len(raw), hashlib.sha256(raw).hexdigest(), editorial
+        text, byte_count, digest, editorial = cached[target]
         if expected is not None and digest != expected:
             raise OMMError("VERSION_CONFLICT", "A fonte mudou; o lote não foi devolvido.", "Releia os metadados e reinicie a recuperação dessa fonte.")
         if start > len(text):
             raise ValueError("start_char passa do fim da fonte.")
         item = {"source": target.relative_to(root.resolve()).as_posix(), "total_chars": len(text),
-                "total_bytes": byte_count, "sha256": digest, "origin": "canonical", "currentness": "not_verified"}
+                "total_bytes": byte_count, "sha256": digest, "origin": "canonical", "currentness": "not_verified",
+                "editorial": editorial}
         if known is not None or metadata_only:
             item["not_modified"] = known == digest
         if not metadata_only and known != digest:

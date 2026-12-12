@@ -312,6 +312,90 @@ def compare(before, after, accepted=None):
     return result
 
 
+def delivery_receipt(before, after, accepted, transport=None):
+    """Export selected aggregates, never raw logs/session, task or project IDs."""
+    local = compare(before, after, accepted)
+    if accepted is None:
+        raise ValueError("informe a quantidade de entregas aceitas")
+    def count(value):
+        if type(value) is not int or not 0 <= value <= 2**63 - 1:
+            raise ValueError("contador agregado inválido")
+        return value
+    def coverage(value):
+        fields = ("files", "duplicate_files", "unreadable_files", "oversize_lines", "partial_lines",
+                  "invalid_lines", "unsupported_usage_events", "no_session_identity", "sessions_without_counters")
+        return {key: count(value[key]) for key in fields if key in value}
+    result = {"schema": "omm-delivery-usage-v1", "accepted_deliverables": accepted,
+              "interval": {"start": stamp(utc(local["start"])), "end": stamp(utc(local["end"])), "timezone": "UTC"},
+              "local_observations": {
+                  "matched_session_delta": counters(local["matched_session_delta"]),
+                  "new_session_cumulative_observed": counters(local["new_session_cumulative_observed"]),
+                  **{key: count(local[key]) for key in ("comparable_sessions", "new_sessions", "missing_sessions",
+                                                      "regressed_sessions", "conflicts_before", "conflicts_after")},
+                  "coverage_before": coverage(local["coverage_before"]),
+                  "coverage_after": coverage(local["coverage_after"]),
+                  "matched_observed_tokens_per_deliverable": local["matched_observed_tokens_per_deliverable"]},
+              "account_quota": {"source": "manual_official_meter",
+                                "observed_delta_percentage_points": local["account_quota_delta_percentage_points"],
+                                "attributable_to_delivery": False},
+              "transport": {"available": False, "reason": "not_supplied", "totals": None},
+              "measurement": "Recibo agregado observado. Transporte MCP, contadores locais e cota manual são medidas separadas; não provam custo, economia ou consumo total atribuível."}
+    if transport is not None:
+        if (not isinstance(transport, dict) or transport.get("schema") != "omm-usage-delta-v1"
+                or type(transport.get("compatible")) is not bool):
+            raise ValueError("comparação de transporte incompatível")
+        compatible = transport["compatible"]
+        reason = transport.get("reason")
+        allowed = {None, "baseline_missing", "dataset_reset", "retention_changed", "retention_expired",
+                   "selection_changed", "incomplete_snapshot", "time_reversed", "missing_counter_groups",
+                   "invalid_counters", "counter_regression", "classification_changed", "collection_disabled"}
+        if (reason is not None and not isinstance(reason, str)) or reason not in allowed or compatible != (reason is None):
+            raise ValueError("motivo de comparação inválido")
+        section = {"available": compatible, "reason": reason, "totals": None}
+        if compatible:
+            values = transport.get("totals")
+            if not isinstance(values, dict):
+                raise ValueError("totais de transporte ausentes")
+            section["totals"] = {key: count(values.get(key)) for key in ("calls", "failures", "input_chars", "output_chars")}
+            window = transport.get("interval", {})
+            known, groups, truncated = (transport.get(key, {}) for key in ("coverage", "groups", "truncated"))
+            if any(not isinstance(value, dict) for value in (window, known, groups, truncated)):
+                raise ValueError("formato agregado de transporte inválido")
+            rows = groups.get("origins", [])
+            if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("declarações agregadas inválidas")
+            section["interval"] = {key: stamp(utc(window.get(key))) for key in ("start", "end")}
+            section["coverage"] = {key: count(known[key]) for key in
+                ("classified_failures", "unclassified_failures", "declared_calls", "unknown_origin_calls", "unknown_delivery_calls") if key in known}
+            # Keep only categorical summaries; task IDs and arbitrary fields
+            # never enter a delivery receipt even in a tampered input file.
+            from .usage_context import ORIGINS, PURPOSES, DELIVERIES
+            by_declaration = {}
+            for row in rows:
+                key = tuple(row.get(field) for field in ("origin", "purpose", "delivery"))
+                if any(not isinstance(value, str) or value not in allowed
+                       for value, allowed in zip(key, (ORIGINS, PURPOSES, DELIVERIES))):
+                    raise ValueError("categoria de transporte inválida")
+                totals = by_declaration.setdefault(key, {field: 0 for field in section["totals"]})
+                for field in totals:
+                    totals[field] += count(row.get(field))
+            if by_declaration:
+                section["declarations"] = [dict(zip(("origin", "purpose", "delivery"), key), **values,
+                                                confidence="client_declared") for key, values in sorted(by_declaration.items())]
+                section["declarations_truncated"] = bool(truncated.get("origins", False))
+        result["transport"] = section
+    result["receipt_id"] = hashed(json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+    return result
+
+
+def load_transport(path):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("comparação de transporte acima do limite")
+    return json.loads(raw)
+
+
 def save_new(path, receipt):
     encoded = (json.dumps(receipt, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     if len(encoded) > MAX_RECEIPT:
@@ -338,6 +422,12 @@ def main(argv=None):
     delta.add_argument("after", type=Path)
     delta.add_argument("--accepted", type=int)
     delta.add_argument("--save", type=Path)
+    delivery = sub.add_parser("delivery", help="Recibo agregado de entregas, sem sessões ou logs brutos.")
+    delivery.add_argument("before", type=Path)
+    delivery.add_argument("after", type=Path)
+    delivery.add_argument("--accepted", type=int, required=True)
+    delivery.add_argument("--transport", type=Path, help="JSON do modo delta de usage_report, opcional.")
+    delivery.add_argument("--save", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "snapshot":
@@ -347,6 +437,11 @@ def main(argv=None):
             receipt = snapshot(args.codex_home, args.scope, args.project_root, quota)
             save_new(args.save, receipt)
             result = summarize(receipt)
+        elif args.command == "delivery":
+            result = delivery_receipt(load_receipt(args.before), load_receipt(args.after), args.accepted,
+                                      load_transport(args.transport) if args.transport else None)
+            if args.save:
+                save_new(args.save, result)
         else:
             result = compare(load_receipt(args.before), load_receipt(args.after), args.accepted)
             if args.save:
